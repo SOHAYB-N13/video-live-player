@@ -1,27 +1,80 @@
-# Python
+# ---------------------------------------------------------------------------
+# LiveStreamer
+#
+# Rule of thumb: build output, caches and machine-local state are ignored.
+# Everything that is part of the application is committed -- including the
+# binary resources the build depends on (resources/logo.ico, the stylesheet
+# ui/themes/base.qss, the i18n locale modules).  Do not add broad patterns such
+# as *.ico, *.qss or resources/ here: the packaging step reads them.
+# ---------------------------------------------------------------------------
+
+# --- Python -----------------------------------------------------------------
 __pycache__/
 *.py[cod]
+*$py.class
 *.egg-info/
+.eggs/
+pip-wheel-metadata/
+
+# --- Virtual environments ---------------------------------------------------
 .venv/
 venv/
+env/
+ENV/
 
-# Build output
-dist/
+# --- Build output: PyInstaller ----------------------------------------------
+# `build/` is PyInstaller's work directory and also holds the generated
+# version_info.txt; `dist/` holds the finished one-directory bundle.
 build/
+dist/
 *.spec.bak
 
-# Binaries / installer output
-*.exe
-*.msi
+# --- Build output: Inno Setup ----------------------------------------------
+# `release/` is where the installer and the portable zip are written.
+release/
 installer/Output/
 
-# VLC runtime (large third-party runtime copied next to the exe)
-vlc/
-libvlc.dll
-libvlccore.dll
+# --- Test / type-checker / linter caches ------------------------------------
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.coverage
+.coverage.*
+htmlcov/
 
-# OS / editor
+# --- Application runtime data ----------------------------------------------
+# The application never writes user data into the project tree: settings,
+# playback history, resume positions, logs and the subtitle cache live in
+# %APPDATA%\LiveStreamer.  These entries cover a checkout that has been run
+# from source with LIVESTREAMER_HOME pointed at the project directory, or with
+# portable mode enabled via a `LiveStreamer.portable` marker.
+logs/
+*.log
+*.db
+*.db-journal
+*.db-wal
+*.sqlite
+*.sqlite3
+*.portable
+LIVESTREAMER_HOME/
+
+# --- Local tooling and scratch space ---------------------------------------
+# Not part of the application; excluded so a working checkout stays clean.
+.diag/
+.freebuff/
+.migration/
+
+# --- Windows ----------------------------------------------------------------
 Thumbs.db
+ehthumbs.db
 Desktop.ini
+$RECYCLE.BIN/
+*.lnk
+
+# --- Editors / IDEs ---------------------------------------------------------
 .idea/
 .vscode/
+*.swp
+*.swo
+*~

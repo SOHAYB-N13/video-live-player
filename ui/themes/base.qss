@@ -1,0 +1,1235 @@
+/* =====================================================================================
+   LiveStreamer base stylesheet
+   =====================================================================================
+   This is a template.  Every placeholder written as an at-sign delimited name is
+   substituted at runtime from the active Palette (see palettes.py) by ThemeManager,
+   which is why there is one stylesheet rather than three near-identical ones.
+
+   Conventions used throughout:
+
+   * Object-name selectors (#Name) mark a widget's *role*, set from Python.  A widget
+     never relies on its position in the layout for styling.
+   * Property selectors ([state="..."], [active="true"]) mark a *variant* of a role, so a
+     button can switch between primary and ghost styling without changing its object name.
+   * Only properties Qt Style Sheets actually support are used; anything resembling CSS
+     that Qt ignores (box-shadow, transition, transform) is deliberately absent.  Depth is
+     therefore built from four things Qt *does* support: layered surface colours, hairline
+     borders, linear gradients, and rounded corners.
+
+   The visual language: a near-black foundation, three or four visibly distinct dark-navy
+   layers stacked on it, blue as the single primary accent, violet as a restrained
+   secondary, generous spacing, and radii large enough to read as "modern desktop app"
+   rather than "developer tool".
+
+   Reading order below: foundations → surfaces → typography → controls → component roles.
+   ===================================================================================== */
+
+/* -------------------------------------------------------------------------------------
+   Foundations
+   ------------------------------------------------------------------------------------- */
+QWidget {
+    background-color: @bg_window@;
+    color: @text_primary@;
+    font-family: "@font_family@";
+    font-size: @font_size@px;
+}
+
+QWidget:disabled {
+    color: @text_disabled@;
+}
+
+QMainWindow,
+QDialog {
+    background-color: @bg_window@;
+}
+
+/* Focus ring.  Keyboard focus is shown; mouse focus is not, so the interface stays calm
+   during normal use while remaining fully navigable from the keyboard. */
+QWidget:focus-visible,
+QPushButton:focus-visible,
+QToolButton:focus-visible,
+QLineEdit:focus-visible,
+QComboBox:focus-visible,
+QSpinBox:focus-visible,
+QDoubleSpinBox:focus-visible,
+QCheckBox:focus-visible,
+QListWidget:focus-visible {
+    border-color: @accent@;
+}
+
+QPushButton:focus,
+QToolButton:focus,
+QComboBox:focus,
+QListWidget:focus {
+    outline: none;
+}
+
+/* Frames are used heavily as layout containers; they must be invisible by default so
+   that only explicitly styled ones draw a surface. */
+QFrame {
+    background-color: transparent;
+    border: none;
+}
+
+/* -------------------------------------------------------------------------------------
+   Surfaces — the depth ladder
+   -------------------------------------------------------------------------------------
+   window  →  panel  →  elevated  →  hover  →  active
+   Each step is a real, visible change in luminance.  This ladder is the whole reason the
+   interface does not read as one flat black sheet. */
+QFrame#Panel {
+    background-color: @bg_panel@;
+    border: none;
+}
+
+QFrame#Card {
+    background-color: @bg_elevated@;
+    border: @border_width@px solid @border@;
+    border-radius: @radius@px;
+}
+
+QFrame#Separator {
+    background-color: @border@;
+    max-height: 1px;
+    min-height: 1px;
+}
+
+QFrame#VSeparator {
+    background-color: @border@;
+    max-width: 1px;
+    min-width: 1px;
+}
+
+/* The video surface is a native window that libVLC paints into.  Qt must not draw over
+   it, so it gets a flat black background and nothing else. */
+QWidget#VideoSurface {
+    background-color: @bg_video@;
+    border: none;
+}
+
+/* -------------------------------------------------------------------------------------
+   Typography
+   ------------------------------------------------------------------------------------- */
+QLabel {
+    background: transparent;
+    color: @text_primary@;
+}
+
+QLabel#TitleLabel {
+    font-family: "@font_family_display@";
+    font-size: @font_size_title@px;
+    font-weight: 700;
+    color: @text_primary@;
+}
+
+/* The product name in the application header. */
+QLabel#BrandLabel {
+    font-family: "@font_family_display@";
+    font-size: @font_size_large@px;
+    font-weight: 700;
+    color: @text_primary@;
+    background: transparent;
+}
+
+QLabel#BrandTagline {
+    font-size: @font_size_small@px;
+    color: @text_muted@;
+    background: transparent;
+}
+
+QLabel#SectionTitle {
+    font-size: @font_size_medium@px;
+    font-weight: 600;
+    color: @text_primary@;
+    padding: 2px 0;
+}
+
+QLabel#SubtitleLabel {
+    font-size: @font_size_medium@px;
+    color: @text_secondary@;
+}
+
+QLabel#MutedLabel,
+QLabel#Caption {
+    color: @text_muted@;
+    font-size: @font_size_small@px;
+}
+
+QLabel#ValueLabel {
+    color: @text_secondary@;
+    font-family: "@font_family_mono@";
+    font-size: @font_size_small@px;
+}
+
+QLabel#TimeLabel {
+    color: @text_secondary@;
+    font-family: "@font_family_mono@";
+    font-size: @font_size@px;
+    padding: 0 4px;
+}
+
+QLabel#AccentLabel {
+    color: @accent@;
+    font-weight: 600;
+}
+
+QLabel#ErrorLabel {
+    color: @danger@;
+}
+
+QLabel#LogoLabel {
+    background: transparent;
+    padding: 0;
+}
+
+/* The small "link" affordance that sits at the left edge of the URL panel. */
+QLabel#LinkBadge {
+    background: transparent;
+    padding: 0 2px 0 2px;
+}
+
+/* -------------------------------------------------------------------------------------
+   Buttons
+   ------------------------------------------------------------------------------------- */
+QPushButton {
+    background-color: @bg_elevated@;
+    color: @text_primary@;
+    border: @border_width@px solid @border@;
+    border-radius: @radius_small@px;
+    padding: 7px 16px;
+    font-size: @font_size@px;
+    min-height: 18px;
+    outline: none;
+}
+
+QPushButton:hover {
+    background-color: @bg_hover@;
+    border-color: @border_strong@;
+}
+
+QPushButton:pressed {
+    background-color: @bg_active@;
+}
+
+QPushButton:disabled {
+    background-color: @bg_panel@;
+    color: @text_disabled@;
+    border-color: @border@;
+}
+
+/* Primary action — one per screen at most.  The gradient gives it the physical "raised"
+   quality a flat fill cannot: lighter at the top edge, settling into the base colour. */
+QPushButton#PrimaryButton {
+    background-color: @accent@;
+    background-image: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 @accent_hover@, stop:0.55 @accent@, stop:1 @accent_pressed@);
+    color: @text_on_accent@;
+    border: none;
+    border-radius: @radius_small@px;
+    font-weight: 600;
+    padding: 8px 20px;
+}
+
+QPushButton#PrimaryButton:hover {
+    background-image: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 @accent_hover@, stop:1 @accent@);
+}
+
+QPushButton#PrimaryButton:pressed {
+    background-image: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 @accent_pressed@, stop:1 @accent_pressed@);
+    padding-top: 9px;
+    padding-bottom: 7px;
+}
+
+QPushButton#PrimaryButton:disabled {
+    background-image: none;
+    background-color: @bg_active@;
+    color: @text_disabled@;
+}
+
+QPushButton#PrimaryButton:disabled:hover {
+    background-color: @bg_active@;
+}
+
+QPushButton#PrimaryButton:focus {
+    border: none;
+}
+
+QPushButton#PrimaryButton:focus-visible {
+    border: 2px solid @text_primary@;
+}
+
+/* Secondary action beside the primary one — same silhouette, no colour weight. */
+QPushButton#SecondaryButton {
+    background-color: @bg_elevated@;
+    background-image: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 @bg_hover@, stop:1 @bg_elevated@);
+    color: @text_primary@;
+    border: @border_width@px solid @border_strong@;
+    border-radius: @radius_small@px;
+    font-weight: 600;
+    padding: 8px 18px;
+}
+
+QPushButton#SecondaryButton:hover {
+    background-image: none;
+    background-color: @bg_hover@;
+    border-color: @accent@;
+    color: @text_primary@;
+}
+
+QPushButton#SecondaryButton:pressed {
+    background-image: none;
+    background-color: @bg_active@;
+}
+
+QPushButton#SecondaryButton:disabled {
+    background-image: none;
+    background-color: @bg_panel@;
+    color: @text_disabled@;
+    border-color: @border@;
+}
+
+QPushButton#DangerButton {
+    background-color: transparent;
+    color: @danger@;
+    border-color: @danger@;
+}
+
+QPushButton#DangerButton:hover {
+    background-color: @danger@;
+    color: @text_on_accent@;
+}
+
+QPushButton#GhostButton {
+    background-color: transparent;
+    border: @border_width@px solid transparent;
+    color: @text_secondary@;
+    padding: 6px 10px;
+}
+
+QPushButton#GhostButton:hover {
+    background-color: @bg_hover@;
+    border-color: @border@;
+    color: @text_primary@;
+}
+
+QPushButton#GhostButton:pressed {
+    background-color: @bg_active@;
+}
+
+/* Square icon button used across the control bar and the panels. */
+QPushButton#IconButton {
+    background-color: transparent;
+    border: none;
+    border-radius: @radius_small@px;
+    padding: 0;
+}
+
+QPushButton#IconButton:hover {
+    background-color: @bg_hover@;
+}
+
+QPushButton#IconButton:pressed {
+    background-color: @bg_active@;
+}
+
+QPushButton#IconButton:checked {
+    background-color: @accent_soft@;
+}
+
+QPushButton#IconButton:disabled {
+    background-color: transparent;
+}
+
+/* Window controls in the header: quiet by default, and only the close button ever
+   carries a colour, so the top-right corner never competes with the content. */
+QPushButton#WindowButton {
+    background-color: transparent;
+    border: none;
+    border-radius: @radius_small@px;
+    padding: 0;
+}
+
+QPushButton#WindowButton:hover {
+    background-color: @bg_hover@;
+}
+
+QPushButton#WindowButton:pressed {
+    background-color: @bg_active@;
+}
+
+QPushButton#CloseButton {
+    background-color: transparent;
+    border: none;
+    border-radius: @radius_small@px;
+    padding: 0;
+}
+
+QPushButton#CloseButton:hover {
+    background-color: @danger_soft@;
+}
+
+QPushButton#CloseButton:pressed {
+    background-color: @danger@;
+}
+
+/* The large round play/pause button in the centre of the control bar.
+   The radius is a fixed half of the button's fixed 42 px size — a pill radius cannot be
+   expressed with a token here because Qt clamps an oversized radius inconsistently. */
+QPushButton#PlayButton {
+    background-color: @accent@;
+    background-image: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 @accent_hover@, stop:0.55 @accent@, stop:1 @accent_pressed@);
+    border: none;
+    border-radius: 21px;
+    padding: 0;
+}
+
+QPushButton#PlayButton:hover {
+    background-image: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 @accent_hover@, stop:1 @accent@);
+}
+
+QPushButton#PlayButton:pressed {
+    background-image: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 @accent_pressed@, stop:1 @accent_pressed@);
+}
+
+QPushButton#PlayButton:disabled {
+    background-image: none;
+    background-color: @bg_active@;
+}
+
+QToolButton {
+    background-color: transparent;
+    border: @border_width@px solid transparent;
+    border-radius: @radius_small@px;
+    padding: 4px;
+    color: @text_secondary@;
+}
+
+QToolButton:hover {
+    background-color: @bg_hover@;
+    border-color: @border@;
+    color: @text_primary@;
+}
+
+QToolButton:pressed {
+    background-color: @bg_active@;
+}
+
+QToolButton:checked,
+QToolButton[active="true"] {
+    background-color: @accent_soft@;
+    border-color: transparent;
+    color: @accent@;
+}
+
+QToolButton::menu-indicator {
+    image: none;
+    width: 0;
+}
+
+/* -------------------------------------------------------------------------------------
+   Inputs
+   ------------------------------------------------------------------------------------- */
+QLineEdit,
+QPlainTextEdit,
+QTextEdit {
+    background-color: @bg_input@;
+    color: @text_primary@;
+    border: @border_width@px solid @border@;
+    border-radius: @radius_small@px;
+    padding: 7px 10px;
+    selection-background-color: @accent@;
+    selection-color: @text_on_accent@;
+}
+
+QLineEdit:hover,
+QPlainTextEdit:hover,
+QTextEdit:hover {
+    border-color: @border_strong@;
+}
+
+QLineEdit:focus,
+QPlainTextEdit:focus,
+QTextEdit:focus {
+    border-color: @accent@;
+    outline: none;
+}
+
+QLineEdit:disabled,
+QPlainTextEdit:disabled,
+QTextEdit:disabled {
+    background-color: @bg_panel@;
+    color: @text_disabled@;
+}
+
+/* The URL field lives inside #UrlPanel, which owns the border and the rounded corners.
+   A second border here would double the outline, which is the single most recognisable
+   "default Qt input" tell. */
+QLineEdit#UrlInput {
+    background: transparent;
+    border: none;
+    border-radius: 0;
+    font-family: "@font_family@";
+    font-size: @font_size_medium@px;
+    padding: 0;
+    min-height: 20px;
+}
+
+QLineEdit#UrlInput:focus {
+    border: none;
+}
+
+QLineEdit#SearchInput {
+    padding: 6px 10px 6px 30px; /* room for the embedded search icon */
+}
+
+QComboBox {
+    background-color: @bg_input@;
+    color: @text_primary@;
+    border: @border_width@px solid @border@;
+    border-radius: @radius_small@px;
+    padding: 6px 30px 6px 10px;   /* room for the painted chevron */
+    min-height: 18px;
+}
+
+QComboBox:hover {
+    border-color: @border_strong@;
+    background-color: @bg_hover@;
+}
+
+QComboBox:focus {
+    border-color: @accent@;
+}
+
+QComboBox:on {
+    border-color: @accent@;
+}
+
+QComboBox:disabled {
+    color: @text_disabled@;
+    background-color: @bg_panel@;
+}
+
+QComboBox::drop-down {
+    subcontrol-origin: padding;
+    subcontrol-position: center right;
+    width: 26px;
+    border: none;
+    background: transparent;
+}
+
+/* The arrow glyphs for combos and spin boxes are painted by the widgets themselves
+   (ChevronComboBox / ChevronSpinBox in widgets/common.py).  Qt renders a stylesheet
+   ``border`` triangle inside an arrow sub-control as a filled rectangle, so the stylesheet
+   only reserves the space and suppresses Qt's own arrow. */
+QComboBox::down-arrow {
+    image: none;
+    width: 0;
+    height: 0;
+}
+
+QComboBox#LanguageSelector::down-arrow {
+    image: none;
+    width: 0;
+    height: 0;
+}
+
+/* The language selector is the one combo in the header, so it is deliberately compact. */
+QComboBox#LanguageSelector {
+    background-color: transparent;
+    border: @border_width@px solid transparent;
+    border-radius: @radius_small@px;
+    color: @text_secondary@;
+    font-size: @font_size_small@px;
+    padding: 5px 26px 5px 10px;   /* room for the painted chevron */
+    min-height: 16px;
+}
+
+QComboBox#LanguageSelector:hover {
+    background-color: @bg_hover@;
+    border-color: @border@;
+    color: @text_primary@;
+}
+
+QComboBox#LanguageSelector:focus {
+    border-color: @accent@;
+}
+
+QComboBox QAbstractItemView {
+    background-color: @bg_elevated@;
+    color: @text_primary@;
+    border: @border_width@px solid @border_strong@;
+    border-radius: @radius_small@px;
+    padding: 4px;
+    outline: none;
+    selection-background-color: @accent_soft@;
+    selection-color: @text_primary@;
+}
+
+QSpinBox,
+QDoubleSpinBox {
+    background-color: @bg_input@;
+    color: @text_primary@;
+    border: @border_width@px solid @border@;
+    border-radius: @radius_small@px;
+    padding: 5px 8px;
+    min-height: 18px;
+}
+
+QSpinBox:hover,
+QDoubleSpinBox:hover {
+    border-color: @border_strong@;
+}
+
+QSpinBox:focus,
+QDoubleSpinBox:focus {
+    border-color: @accent@;
+}
+
+/* The step buttons stay fully clickable but paint nothing: the chevrons on top of them are
+   drawn by the widget, so a background here would sit behind the glyph as a grey block. */
+QSpinBox::up-button,
+QDoubleSpinBox::up-button,
+QSpinBox::down-button,
+QDoubleSpinBox::down-button {
+    background-color: transparent;
+    border: none;
+    width: 20px;
+}
+
+QSpinBox::up-arrow,
+QDoubleSpinBox::up-arrow,
+QSpinBox::down-arrow,
+QDoubleSpinBox::down-arrow {
+    image: none;
+    width: 0;
+    height: 0;
+}
+
+/* -------------------------------------------------------------------------------------
+   Sliders
+   ------------------------------------------------------------------------------------- */
+QSlider {
+    background: transparent;
+}
+
+QSlider::groove:horizontal {
+    height: 4px;
+    background-color: @bg_active@;
+    border-radius: 2px;
+}
+
+QSlider::sub-page:horizontal {
+    background-color: @accent@;
+    border-radius: 2px;
+}
+
+QSlider::add-page:horizontal {
+    background-color: @bg_active@;
+    border-radius: 2px;
+}
+
+QSlider::handle:horizontal {
+    background-color: @text_primary@;
+    border: none;
+    width: 12px;
+    height: 12px;
+    margin: -5px 0;
+    border-radius: 6px;
+}
+
+QSlider::handle:horizontal:hover {
+    background-color: @accent_hover@;
+}
+
+QSlider::handle:horizontal:disabled {
+    background-color: @text_disabled@;
+}
+
+/* The volume slider is deliberately slimmer than the seek bar so the timeline reads as
+   the more important control. */
+QSlider#VolumeSlider::groove:horizontal {
+    height: 3px;
+}
+
+QSlider#VolumeSlider::sub-page:horizontal {
+    background-color: @accent@;
+}
+
+QSlider#VolumeSlider::handle:horizontal {
+    background-color: @text_primary@;
+    width: 10px;
+    height: 10px;
+    margin: -4px 0;
+    border-radius: 5px;
+}
+
+QSlider#VolumeSlider::handle:horizontal:hover {
+    background-color: @accent_hover@;
+}
+
+/* -------------------------------------------------------------------------------------
+   Scroll bars — thin, borderless, and invisible until the pointer is near them
+   ------------------------------------------------------------------------------------- */
+QScrollBar:vertical {
+    background: transparent;
+    width: 10px;
+    margin: 2px 0;
+    border: none;
+}
+
+QScrollBar::handle:vertical {
+    background-color: @border_strong@;
+    min-height: 28px;
+    border-radius: 4px;
+}
+
+QScrollBar::handle:vertical:hover {
+    background-color: @text_muted@;
+}
+
+QScrollBar:horizontal {
+    background: transparent;
+    height: 10px;
+    margin: 0 2px;
+    border: none;
+}
+
+QScrollBar::handle:horizontal {
+    background-color: @border_strong@;
+    min-width: 28px;
+    border-radius: 4px;
+}
+
+QScrollBar::handle:horizontal:hover {
+    background-color: @text_muted@;
+}
+
+QScrollBar::add-line,
+QScrollBar::sub-line {
+    height: 0;
+    width: 0;
+    background: none;
+    border: none;
+}
+
+QScrollBar::add-page,
+QScrollBar::sub-page {
+    background: none;
+}
+
+/* -------------------------------------------------------------------------------------
+   Item views
+   ------------------------------------------------------------------------------------- */
+QListView,
+QListWidget,
+QTreeView,
+QTreeWidget,
+QTableView,
+QTableWidget {
+    background-color: @bg_panel@;
+    color: @text_primary@;
+    border: @border_width@px solid @border@;
+    border-radius: @radius@px;
+    outline: none;
+    padding: 4px;
+    alternate-background-color: @bg_elevated@;
+    selection-background-color: @accent_soft@;
+    selection-color: @text_primary@;
+}
+
+QListView::item,
+QListWidget::item,
+QTreeView::item,
+QTreeWidget::item {
+    padding: 6px 8px;
+    border-radius: @radius_small@px;
+    min-height: 20px;
+}
+
+QListView::item:hover,
+QListWidget::item:hover,
+QTreeView::item:hover,
+QTreeWidget::item:hover {
+    background-color: @bg_hover@;
+}
+
+QListView::item:selected,
+QListWidget::item:selected,
+QTreeView::item:selected,
+QTreeWidget::item:selected {
+    background-color: @accent_soft@;
+    color: @text_primary@;
+}
+
+QHeaderView::section {
+    background-color: @bg_elevated@;
+    color: @text_secondary@;
+    border: none;
+    border-bottom: @border_width@px solid @border@;
+    padding: 6px 8px;
+    font-weight: 600;
+}
+
+QTableWidget {
+    gridline-color: @border@;
+}
+
+/* -------------------------------------------------------------------------------------
+   Menus
+   ------------------------------------------------------------------------------------- */
+QMenu {
+    background-color: @bg_elevated@;
+    color: @text_primary@;
+    border: @border_width@px solid @border_strong@;
+    border-radius: @radius@px;
+    padding: 6px;
+}
+
+QMenu::item {
+    padding: 7px 26px 7px 30px;
+    border-radius: @radius_small@px;
+    min-width: 150px;
+}
+
+QMenu::item:selected {
+    background-color: @accent_soft@;
+    color: @text_primary@;
+}
+
+QMenu::item:disabled {
+    color: @text_disabled@;
+}
+
+QMenu::item:checked {
+    color: @accent@;
+    font-weight: 600;
+}
+
+QMenu::separator {
+    height: 1px;
+    background-color: @border@;
+    margin: 5px 8px;
+}
+
+QMenu::indicator {
+    width: 16px;
+    height: 16px;
+    left: 8px;
+}
+
+QMenu::right-arrow {
+    width: 8px;
+    height: 8px;
+}
+
+QMenuBar {
+    background-color: @bg_window@;
+    color: @text_primary@;
+}
+
+QMenuBar::item {
+    padding: 6px 12px;
+    background: transparent;
+    border-radius: @radius_small@px;
+}
+
+QMenuBar::item:selected {
+    background-color: @bg_hover@;
+}
+
+/* -------------------------------------------------------------------------------------
+   Checkboxes and radio buttons
+   ------------------------------------------------------------------------------------- */
+QCheckBox,
+QRadioButton {
+    background: transparent;
+    color: @text_primary@;
+    spacing: 8px;
+    padding: 3px 0;
+}
+
+QCheckBox::indicator,
+QRadioButton::indicator {
+    width: 16px;
+    height: 16px;
+    border: @border_width@px solid @border_strong@;
+    background-color: @bg_input@;
+}
+
+QCheckBox::indicator {
+    border-radius: 4px;
+}
+
+QRadioButton::indicator {
+    border-radius: 8px;
+}
+
+QCheckBox::indicator:hover,
+QRadioButton::indicator:hover {
+    border-color: @accent@;
+}
+
+QCheckBox::indicator:checked,
+QRadioButton::indicator:checked {
+    background-color: @accent@;
+    border-color: @accent@;
+}
+
+QCheckBox::indicator:disabled,
+QRadioButton::indicator:disabled {
+    border-color: @border@;
+    background-color: @bg_panel@;
+}
+
+/* -------------------------------------------------------------------------------------
+   Containers, tabs, splitters, progress
+   ------------------------------------------------------------------------------------- */
+QGroupBox {
+    background-color: transparent;
+    border: @border_width@px solid @border@;
+    border-radius: @radius@px;
+    margin-top: 14px;
+    padding: 14px 12px 10px 12px;
+    font-weight: 600;
+}
+
+QGroupBox::title {
+    subcontrol-origin: margin;
+    subcontrol-position: top left;
+    left: 12px;
+    padding: 0 6px;
+    color: @text_secondary@;
+    background-color: @bg_window@;
+}
+
+QTabWidget::pane {
+    background-color: @bg_panel@;
+    border: @border_width@px solid @border@;
+    border-radius: @radius@px;
+    top: -1px;
+}
+
+QTabBar::tab {
+    background-color: transparent;
+    color: @text_secondary@;
+    padding: 8px 16px;
+    margin-right: 2px;
+    border: none;
+    border-bottom: 2px solid transparent;
+}
+
+QTabBar::tab:hover {
+    color: @text_primary@;
+    background-color: @bg_hover@;
+}
+
+QTabBar::tab:selected {
+    color: @accent@;
+    border-bottom: 2px solid @accent@;
+}
+
+QSplitter::handle {
+    background-color: @border@;
+}
+
+QSplitter::handle:horizontal {
+    width: 1px;
+}
+
+QSplitter::handle:vertical {
+    height: 1px;
+}
+
+QSplitter::handle:hover {
+    background-color: @accent@;
+}
+
+QProgressBar {
+    background-color: @bg_active@;
+    border: none;
+    border-radius: 3px;
+    height: 6px;
+    text-align: center;
+    color: transparent;
+}
+
+QProgressBar::chunk {
+    background-color: @accent@;
+    border-radius: 3px;
+}
+
+QScrollArea {
+    background-color: transparent;
+    border: none;
+}
+
+QScrollArea > QWidget > QWidget {
+    background-color: transparent;
+}
+
+QStatusBar {
+    background-color: @bg_panel@;
+    color: @text_secondary@;
+    border-top: @border_width@px solid @border@;
+    min-height: 24px;
+}
+
+QStatusBar::item {
+    border: none;
+}
+
+QDockWidget {
+    background-color: @bg_panel@;
+    color: @text_primary@;
+    titlebar-close-icon: none;
+    titlebar-normal-icon: none;
+}
+
+QDockWidget::title {
+    background-color: @bg_elevated@;
+    padding: 6px 10px;
+    border-bottom: @border_width@px solid @border@;
+}
+
+QToolTip {
+    background-color: @bg_elevated@;
+    color: @text_primary@;
+    border: @border_width@px solid @border_strong@;
+    border-radius: @radius_small@px;
+    padding: 5px 9px;
+    font-size: @font_size_small@px;
+}
+
+/* =====================================================================================
+   Component roles
+   ===================================================================================== */
+
+/* --- Application header -------------------------------------------------------------
+   The window is frameless, so this bar IS the title bar.  It carries the identity on the
+   left, the URL panel below, and the window controls on the right.  The vertical gradient
+   lifts the top edge off the window background by a few percent of luminance — enough to
+   read as a distinct layer, not enough to notice as a gradient. */
+QFrame#TopBar {
+    background-color: @bg_panel@;
+    background-image: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 @bg_elevated@, stop:1 @bg_panel@);
+    border-bottom: @border_width@px solid @border@;
+}
+
+/* The rounded URL panel.  It owns the border, the recessed fill and the focus/validation
+   states for the input inside it. */
+QFrame#UrlPanel {
+    background-color: @bg_input@;
+    border: @border_width@px solid @border@;
+    border-radius: @radius@px;
+}
+
+QFrame#UrlPanel:hover {
+    border-color: @border_strong@;
+}
+
+QFrame#UrlPanel[focused="true"] {
+    border-color: @accent@;
+    background-color: @bg_window@;
+}
+
+QFrame#UrlPanel[state="invalid"] {
+    border-color: @danger@;
+}
+
+QFrame#UrlPanel[state="valid"] {
+    border-color: @border_strong@;
+}
+
+/* Small circular badge behind the application mark in the header. */
+QFrame#LogoBadge {
+    background-color: @accent_soft@;
+    border: @border_width@px solid @border@;
+    border-radius: @radius_small@px;
+}
+
+/* --- Video card --------------------------------------------------------------------
+   The frame around the native render target.  The widget paints the panel, the hairline
+   and the ambient halo itself (a stylesheet cannot express a soft glow, and a graphics
+   effect would break the native child window compositing), so this rule exists purely to
+   stop Qt from painting a background underneath that work. */
+QFrame#VideoCard {
+    background: transparent;
+    border: none;
+}
+
+/* --- Media controller ---------------------------------------------------------------
+   A translucent "glass" surface: the video reads through the bar instead of being covered
+   by opaque chrome.  The translucency itself is applied by the window manager (a layered
+   native backdrop window behind this one) because a native child window cannot per-pixel
+   composite over libVLC's render surface.  What the stylesheet supplies here is the
+   hairline top edge that keeps the panel crisp against the picture. */
+QFrame#ControlBar {
+    background-color: @control_glass@;
+    border: @border_width@px solid @border@;
+    border-radius: @radius_large@px;
+}
+
+/* Floating panel that carries the timeline above the buttons. */
+QFrame#TimelinePanel {
+    background-color: transparent;
+    border: none;
+}
+
+/* --- Status strip -------------------------------------------------------------------
+   Recessed relative to the control bar, so the two read as distinct layers rather than
+   one thick bar. */
+QFrame#StatusBar {
+    background-color: @bg_window@;
+    border-top: @border_width@px solid @border@;
+}
+
+QFrame#InfoPanel {
+    background-color: @bg_panel@;
+    border-left: @border_width@px solid @border@;
+}
+
+QFrame#DialogHeader {
+    background-color: @bg_panel@;
+    border-bottom: @border_width@px solid @border@;
+}
+
+QFrame#DialogFooter {
+    background-color: @bg_panel@;
+    border-top: @border_width@px solid @border@;
+}
+
+/* The backdrop window the window manager makes translucent; it must paint the glass
+   colour and nothing else. */
+QWidget#GlassBackdrop {
+    background-color: @control_glass@;
+}
+
+/* --- Sidebar tab strip -------------------------------------------------------------- */
+QPushButton#SidebarTab {
+    background-color: transparent;
+    border: none;
+    border-bottom: 2px solid transparent;
+    border-radius: 0;
+    color: @text_muted@;
+    padding: 8px 12px;
+    font-weight: 600;
+}
+
+QPushButton#SidebarTab:hover {
+    color: @text_primary@;
+}
+
+QPushButton#SidebarTab:checked {
+    color: @accent@;
+    border-bottom: 2px solid @accent@;
+}
+
+/* --- Status indicator dot ----------------------------------------------------------- */
+QLabel#StatusIndicator {
+    border-radius: 4px;
+    background-color: @text_muted@;
+    min-width: 8px;
+    max-width: 8px;
+    min-height: 8px;
+    max-height: 8px;
+}
+
+QLabel#StatusIndicator[state="connected"] {
+    background-color: @success@;
+}
+
+QLabel#StatusIndicator[state="buffering"] {
+    background-color: @warning@;
+}
+
+QLabel#StatusIndicator[state="error"] {
+    background-color: @danger@;
+}
+
+QLabel#StatusIndicator[state="reconnecting"] {
+    background-color: @warning@;
+}
+
+/* Buffering indicator shown over the letterbox area. */
+QProgressBar#BufferBar {
+    background-color: @bg_active@;
+    border-radius: 2px;
+    height: 3px;
+}
+
+QProgressBar#BufferBar::chunk {
+    background-color: @accent@;
+}
+
+/* --- Settings ------------------------------------------------------------------------ */
+/* Roomier rows than the generic item view. */
+QListWidget#SettingsNav {
+    background-color: @bg_panel@;
+    border: @border_width@px solid @border@;
+    border-radius: @radius@px;
+    padding: 6px;
+}
+
+QListWidget#SettingsNav::item {
+    padding: 8px 10px;
+    border-radius: @radius_small@px;
+}
+
+QListWidget#SettingsNav::item:selected {
+    background-color: @accent_soft@;
+    color: @accent@;
+}
+
+/* Subtitle panel is a compact settings surface. */
+QFrame#SubtitlePanel {
+    background-color: @bg_elevated@;
+    border: @border_width@px solid @border@;
+    border-radius: @radius@px;
+}
+
+/* Scrollable settings pages must not paint their own background. */
+QScrollArea#SettingsScroll {
+    background-color: @bg_window@;
+}
+
+QWidget#SettingsPage {
+    background-color: @bg_window@;
+}
+
+/* Raw technical detail in the error dialog: recessed, monospaced, clearly secondary. */
+QPlainTextEdit#ErrorDetail,
+QTextEdit#ErrorDetail {
+    background-color: @bg_window@;
+    font-family: "@font_family_mono@";
+    font-size: @font_size_small@px;
+    color: @text_secondary@;
+}
+
+/* --- Empty state ---------------------------------------------------------------------
+   The artwork and the glow are painted by the widget; these rules style the copy only. */
+QLabel#EmptyStateTitle {
+    color: @text_primary@;
+    font-family: "@font_family_display@";
+    font-size: @font_size_large@px;
+    font-weight: 600;
+    background: transparent;
+}
+
+QLabel#EmptyStateHint {
+    color: @text_muted@;
+    font-size: @font_size@px;
+    background: transparent;
+}
+
+/* --- Toasts -------------------------------------------------------------------------- */
+QFrame#Toast {
+    background: transparent;
+    border: none;
+}

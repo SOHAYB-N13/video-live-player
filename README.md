@@ -1,141 +1,340 @@
-<p align="center">
-  <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10+"/>
-  <img src="https://img.shields.io/badge/License-MIT-green.svg?style=for-the-badge" alt="License: MIT"/>
-  <img src="https://img.shields.io/badge/Platform-Windows-blue.svg?style=for-the-badge&logo=windows&logoColor=white" alt="Platform: Windows"/>
-</p>
+# LiveStreamer
 
-<h1 align="center">🎬 Live Video Player</h1>
+**LiveStreamer** is a Windows desktop player for live streams, direct-link video and local
+media files, built on **PySide6** for the interface and **libVLC** for playback.
 
-<p align="center">
-  <em>پخش آنلاین ویدیو از لینک مستقیم</em> ·
-  <em>Stream online video from direct links</em>
-</p>
+Paste a direct `http(s)` link, drag a file onto the window, or open a local file — the player
+handles the transport, renders the video into a native Windows surface, and gives you a
+custom control bar with fullscreen, seeking, subtitle and audio controls.
+
+- **Version:** 1.0.0
+- **Platform:** Windows 10 (64-bit) and Windows 11 (64-bit)
+- **Interface:** English, فارسی, العربية, Türkçe, Deutsch, Français, Español, Русский
 
 ---
 
-## 🇬🇧 English
+## Table of contents
 
-### 📖 About
+- [What it is](#what-it-is)
+- [Architecture](#architecture)
+- [Features](#features)
+- [Keyboard shortcuts](#keyboard-shortcuts)
+- [Runtime requirements](#runtime-requirements)
+- [Installation](#installation)
+- [Running from source](#running-from-source)
+- [Building the Windows application](#building-the-windows-application)
+- [Subtitle support](#subtitle-support)
+- [Resume Playback and where data is stored](#resume-playback-and-where-data-is-stored)
+- [Supported languages](#supported-languages)
+- [Tests](#tests)
+- [Repository layout](#repository-layout)
+- [License](#license)
 
-**Live Video Player** is a desktop application that plays video from a **direct
-media link** (`http` / `https`). Just paste the link and the app streams the
-video smoothly — using **parallel downloads** and an **in-memory buffer** to
-keep playback fast and interruption-free.
+---
 
-### ✨ Features
+## What it is
 
-| Feature | Description |
+LiveStreamer plays a stream from a URL or a file. It is not a browser and it is not a VLC
+front-end that launches `vlc.exe`: it **embeds libVLC in-process** and renders into a child
+window of its own Qt window, which is what lets the video surface, the controller overlay and
+fullscreen behave like a native media player.
+
+The application is designed around a few ideas that the code takes seriously:
+
+- **The transport clock is the only clock.** Playback position, seeking and resume all read
+  from libVLC's own clock rather than from a UI-side timer, so the interface cannot drift out
+  of sync with what is actually playing.
+- **A slow network is not an error.** Opening a stream over a high-latency CDN, a stalled
+  connection mid-playback and a dead URL are three different situations and are handled
+  differently (see [Features](#features)).
+- **Never move the viewer backwards.** A recovery after a transport failure returns to the
+  last position that was *actually* confirmed, not to the position libVLC reports while it is
+  re-initialising an input.
+
+## Architecture
+
+| Package | Responsibility |
 | --- | --- |
-| ⚡ Parallel downloads | Multi-connection fetching for higher throughput |
-| 🧠 RAM cache | Configurable in-memory buffer (default 256 MiB) |
-| 📡 `Range` support | Plays Range-capable servers, plus a fallback mode for servers without it |
-| 🎞️ Two playback modes | **HTML5** inside the app, or **VLC** for formats the browser can't play (MKV, AVI…) |
-| 🔒 Loopback proxy | Streams through a local proxy so the original link stays hidden |
-| 🌑 Dark UI | Modern, dark, RTL-ready interface |
-| 🛡️ `--insecure` | Ignore HTTPS certificate errors when needed |
+| `app/` | Application object, lifecycle, logging and exception handling, runtime path resolution |
+| `ui/` | Main window, custom widgets, dialogs, themes, generated icons |
+| `ui/widgets/video_surface.py`, `ui/win32_window.py` | Native Windows (HWND) video embedding and window handling |
+| `player/` | Playback engine, libVLC backend, Qt bridge, state machine, watchdog, renderer |
+| `services/` | Stream classification, resume history, subtitles, events, screenshots |
+| `subtitles/` | Subtitle parsing, track selection, RTL/bidi shaping, styling and rendering |
+| `config/` | Settings model (pydantic) and the configuration manager |
+| `database/` | SQLite persistence: playback history and resume positions |
+| `i18n/` | Translation catalogs and locale modules |
+| `installer/` | Inno Setup script and its readme |
+| `tools/` | Build-time helpers (icon/resource generation, bundle audit) |
+| `tests/` | Pytest suite |
 
-### 🚀 Install & run from source
+The player layer is deliberately independent of the UI: `player/` has no Qt widget code, and
+the UI talks to it through `player/controls.py` and `player/qt_bridge.py`. That is what makes
+the playback logic testable without a screen.
 
-Prerequisites: **Python 3.10 or newer**
+### Native video surface
+
+The video is not painted by Qt. `ui/widgets/video_surface.py` creates a child window and hands
+its handle to libVLC, so decoding and presentation happen on the native surface while Qt keeps
+ownership of the surrounding chrome. Fullscreen resizes that surface together with the window,
+and the controller overlay floats above it.
+
+## Features
+
+**Playback**
+
+- Direct `http` / `https` links, local files, and drag-and-drop onto the window.
+- Protocol-aware transport: HLS, DASH, RTSP, RTMP, MMS, UDP, plain HTTP and local files.
+- Smooth seeking with a drag preview: the timeline shows the target position while you drag,
+  and the real seek is issued once, on release.
+- Fullscreen with an auto-hiding controller overlay, plus always-on-top and frameless-window
+  handling on Windows.
+- Audio track selection and playback-rate control.
+
+**Resilience**
+
+- **Transient vs fatal errors are distinguished.** If libVLC reports an error but the clock is
+  still advancing, the error is counted and logged and playback continues untouched.
+- **A stall is nudged, not restarted.** The player re-issues a seek to force the HTTP access
+  module to drop the dead connection and open a fresh byte range — no media reload, no
+  re-buffering — and only escalates if that fails.
+- **Recovery returns to the right place.** After a transport failure the viewer is returned to
+  the last confirmed position, and a resume is re-armed only when the transport actually
+  supports it.
+- **Reload and recover are different operations.** *Reload* restarts the current stream from
+  the beginning (a user action); *recover* returns the viewer to where they were (the
+  watchdog). Conflating them is how a player restarts from `00:00` after a hiccup.
+
+**Interface**
+
+- Frameless main window with a custom title area, a URL bar and a status bar.
+- Three themes — dark, midnight and light — with a configurable accent colour.
+- Timeline with the current time above the track, a hover position bubble and a live
+  drag-preview bubble.
+- Toasts for notices, an info panel, an empty state, and a resume prompt card.
+- Eight interface languages, including right-to-left layout for Persian and Arabic.
+
+**Other**
+
+- Screenshot capture to a configurable folder.
+- Settings, playback history, resume positions and logs persisted between runs.
+
+## Keyboard shortcuts
+
+| Key | Action |
+| --- | --- |
+| `Space` | Play / pause |
+| `Left` / `Right` | Seek −10 s / +10 s |
+| `Shift+Left` / `Shift+Right` | Long seek −60 s / +60 s (both steps are configurable) |
+| `Up` / `Down` | Volume +5 / −5 |
+| `M` | Mute |
+| `F` | Toggle fullscreen |
+| `Escape` | Leave fullscreen / close overlay |
+| `S` | Save a screenshot |
+| `V` | Toggle subtitles on/off |
+| `G` / `H` | Subtitle delay −0.5 s / +0.5 s |
+| `Ctrl+O` | Open a local file |
+| `Ctrl+L` | Focus the URL bar |
+| `Ctrl+,` | Settings |
+| `Ctrl+Q` | Quit |
+
+## Runtime requirements
+
+The **installed application has no external runtime requirements.** It ships with its own copy
+of the Python interpreter, the Qt 6 runtime and libVLC 3.x, so the end user needs neither
+Python nor a VLC installation.
+
+- Windows 10 64-bit or Windows 11 64-bit.
+- No administrator rights to *run* the application. Only the installer needs elevation.
+- A GPU/driver combination that libVLC can use for video output.
+
+## Installation
+
+1. Download `LiveStreamer-Setup.exe` from the release directory.
+2. Run it. The installer offers a machine-wide install (the default,
+   `C:\Program Files\LiveStreamer\`) or a per-user install without elevation.
+3. Optionally create a Desktop shortcut; a Start Menu entry is always created.
+
+Installing a newer version over an older one is treated as an **upgrade**: the installer
+detects a running instance and asks you to close it rather than failing halfway through.
+
+Uninstalling removes the application and the Start Menu entry. Your settings, playback history
+and resume positions are kept by default — the uninstaller asks first, and only removes
+`%APPDATA%\LiveStreamer` if you explicitly choose to.
+
+## Running from source
+
+The project directory *is* the `LiveStreamer` package, so the folder name matters: `main.py`
+puts the folder's **parent** on `sys.path` and then imports `LiveStreamer`. Clone the
+repository into a directory called `LiveStreamer`, or rename it afterwards.
 
 ```bash
-# 1. Install dependencies
+git clone https://github.com/SOHAYB-N13/video-live-player.git LiveStreamer
+cd LiveStreamer
+
+# 1. A virtual environment with the runtime dependencies
+python -m venv .venv
+.venv\Scripts\activate
+
+# 2. Runtime dependencies
 pip install -r requirements.txt
 
-# 2. Run the app
+# 3. libVLC — install VLC 3.x (64-bit), or point the app at an existing copy
+#    via the VLC_DIR setting / LIVESTREAMER_VLC_DIR environment variable.
+
+# 4. Run it
 python main.py
 ```
 
-### 🎯 Usage
+(If you are already inside the project folder, `python main.py` is enough — `main.py` adds the
+parent directory itself. The `python LiveStreamer\main.py` form works too, from the parent.)
 
-```bash
-python main.py --url https://example.com/video.mp4 --cache 512
-```
+`requirements.txt` covers the runtime only:
 
-#### Command-line options
-
-| Option | Description |
+| Package | Used for |
 | --- | --- |
-| `--url <link>` | Direct video link to play on startup |
-| `--cache <mb>` | Max RAM buffer in MiB *(default: 256)* |
-| `--keep-ahead <mb>` | Max fetch lead in no-range mode in MiB *(default: 64)* |
-| `--workers <n>` | Number of parallel download connections *(default: 3)* |
-| `--insecure` | Ignore HTTPS certificate errors |
-| `--debug` | Keep the WebView development console enabled |
+| `PySide6>=6.5.0` | Interface, widgets, theming |
+| `python-vlc>=3.0.18` | libVLC bindings |
+| `pydantic>=2.0` | Settings model and validation |
 
-> 💡 **Note:** [VLC](https://www.videolan.org/vlc/) must be installed to play
-> formats the browser does not support.
+Verified against Python 3.12, PySide6 6.11.2, python-vlc 3.0.21203 and libVLC 3.0.23.
 
-### 📦 Building the executable
+## Building the Windows application
 
-```bash
-pip install pyinstaller
-python -m PyInstaller build.spec --noconfirm --clean
-```
+Building the standalone release additionally needs:
 
----
-
-## 🇮🇷 فارسی
-
-### 📖 معرفی
-
-**پخش زنده ویدیو** یک برنامه دسکتاپ برای پخش ویدیو از **لینک مستقیم**
-(`http://` یا `https://`) است. کافی است لینک فایل ویدیویی را وارد کنید تا برنامه
-با **دانلود موازی** و **بافر درون‌حافظه**، ویدیو را روان و بدون قطعی پخش کند.
-
-### ✨ امکانات
-
-| امکانات | توضیح |
+| Tool | Used for |
 | --- | --- |
-| ⚡ دانلود موازی | دریافت فایل با چند اتصال هم‌زمان برای سرعت بیشتر |
-| 🧠 بافر در RAM | حافظه موقت قابل تنظیم (پیش‌فرض: ۲۵۶ مگابایت) |
-| 📡 پشتیبانی از `Range` | پخش از سرورهای دارای Range و حالت جایگزین برای سرورهای بدون آن |
-| 🎞️ دو حالت پخش | **HTML5** درون خود برنامه، یا **VLC** برای فرمت‌هایی که مرورگر پشتیبانی نمی‌کند (MKV، AVI و…) |
-| 🔒 پروکسی لوکال | پخش از طریق پروکسی داخلی تا لینک اصلی مخفی بماند |
-| 🌑 رابط کاربری تیره | ظاهری مدرن، تیره و فارسی |
-| 🛡️ `--insecure` | نادیده گرفتن خطای گواهی HTTPS در صورت نیاز |
+| PyInstaller | Freezing the application into a one-directory bundle |
+| Inno Setup 6 | Compiling the installer (`ISCC.exe` must be on `PATH`) |
+| VLC 3.x (64-bit) | The source of the bundled libVLC runtime |
 
-### 🚀 نصب و اجرا از سورس
-
-پیش‌نیازها: **پایتون ۳.۱۰ یا بالاتر**
-
-```bash
-# ۱. نصب وابستگی‌ها
-pip install -r requirements.txt
-
-# ۲. اجرای برنامه
-python main.py
+```powershell
+powershell -ExecutionPolicy Bypass -File build_windows.ps1
 ```
 
-### 🎯 اجرا با پارامتر
+The script performs a clean build — it does not build on top of a previous `dist/` — and
+produces everything in `release/`:
 
-```bash
-python main.py --url https://example.com/video.mp4 --cache 512
-```
-
-#### پارامترهای خط فرمان
-
-| پارامتر | توضیح |
+| Artefact | Description |
 | --- | --- |
-| `--url <لینک>` | لینک مستقیم ویدیو هنگام شروع |
-| `--cache <مگابایت>` | حداکثر بافر در RAM *(پیش‌فرض: ۲۵۶)* |
-| `--keep-ahead <مگابایت>` | حداکثر فاصله دریافت در حالت بدون Range *(پیش‌فرض: ۶۴)* |
-| `--workers <تعداد>` | تعداد اتصال‌های موازی دانلود *(پیش‌فرض: ۳)* |
-| `--insecure` | نادیده گرفتن خطای گواهی HTTPS |
-| `--debug` | فعال‌سازی کنسول توسعه WebView |
+| `release\LiveStreamer-Setup.exe` | The installer |
+| `release\LiveStreamer-Portable.zip` | The same bundle, zipped for portable use |
+| `release\README.txt` | Short notes shipped with the release |
 
-> 💡 **نکته:** برای پخش فرمت‌هایی که مرورگر پشتیبانی نمی‌کند، باید
-> [VLC](https://www.videolan.org/vlc/) نصب باشد.
+Two configuration files drive the build and are part of the repository:
 
-### 📦 ساخت نسخه اجرایی (EXE)
+- **`LiveStreamer.spec`** — the PyInstaller recipe. It collects the Qt plugins, the translation
+  catalogs and the whole libVLC payload (`libvlc.dll`, `libvlccore.dll`, `plugins/`, `lua/`),
+  writes the executable's version resource and icon, and builds a **windowed** binary (no
+  console). It refuses to build if libVLC cannot be located, rather than silently producing an
+  executable that cannot play anything.
+- **`installer/LiveStreamer.iss`** — the Inno Setup script: install location, Start Menu entry,
+  optional Desktop shortcut, upgrade behaviour, and an uninstaller that asks before removing
+  user data.
 
-```bash
-pip install pyinstaller
-python -m PyInstaller build.spec --noconfirm --clean
+The version number comes from a single place, `__version__` in `LiveStreamer/__init__.py`, and
+the build script passes it to both PyInstaller and the installer so the application, the
+executable metadata and the installer always agree.
+
+### Portable use
+
+Extract `LiveStreamer-Portable.zip` anywhere and run `LiveStreamer.exe`. To keep settings and
+history inside that folder instead of `%APPDATA%`, create an empty file named
+`LiveStreamer.portable` next to the executable. Portable mode is opt-in; without the marker the
+application uses the normal per-user locations.
+
+## Subtitle support
+
+Subtitles are handled by a dedicated subsystem rather than delegated entirely to libVLC, so
+that track selection, RTL text and styling are consistent.
+
+- **Embedded subtitles** in the container are enumerated and can be switched at any time.
+- **External subtitle files** can be loaded from the subtitle menu. The extensions the
+  application will offer are `.srt`, `.ass`, `.ssa`, `.vtt`, `.sub`, `.smi` and `.txt`.
+- **Sibling files are discovered automatically.** A file named `movie.mkv` will offer
+  `movie.fa.srt` and `movie.en.srt` from the same folder, ranked by your preferred subtitle
+  languages so the right one is offered first.
+- **Text encoding is detected and converted** when a file is not valid UTF-8, and the
+  conversion is reported to you rather than happening silently.
+- **ASS / SSA styling** is supported through libass, and text-based formats can be rendered
+  with the application's own styling.
+- **Right-to-left text** — Persian and Arabic — is shaped and bidi-ordered correctly, which is
+  what makes the text readable rather than reversed.
+- **Delay adjustment** by keyboard (`G` / `H`) or from the subtitle menu, with fine and coarse
+  steps and a reset.
+- **Subtitles survive seeking**, and they render in fullscreen.
+
+## Resume Playback and where data is stored
+
+When you stop watching a stream, the position is recorded and offered back the next time you
+open the same stream — as a resume prompt, so you decide whether to continue or start over.
+Resume is armed only for transports where it can be honoured reliably, and the same confirmed
+position is what recovery uses after a transport failure.
+
+Playback history and resume positions are stored in a local SQLite database; settings are
+stored separately. **None of this lives beside the installed executable**, because that
+directory is not writable by a normal user:
+
+| Data | Location |
+| --- | --- |
+| Settings, history, resume positions, logs, subtitle cache | `%APPDATA%\LiveStreamer` |
+| Portable mode (opt-in, via the `LiveStreamer.portable` marker) | Beside the executable |
+| Override for development and testing | The `LIVESTREAMER_HOME` environment variable |
+
+Logs are written to a user-writable directory rather than to a console, since the released
+executable has no console window. Unhandled exceptions are logged with a full traceback and
+surfaced to the user instead of being swallowed.
+
+## Supported languages
+
+The interface ships with eight languages, selectable at runtime from the header:
+
+English · فارسی · العربية · Türkçe · Deutsch · Français · Español · Русский
+
+Persian and Arabic switch the interface to right-to-left, while URLs, timecodes and numeric
+readouts stay left-to-right.
+
+## Tests
+
+The suite is run from inside the project folder, with the folder's **parent** on `PYTHONPATH`
+(for the same reason as above — `tests/` imports `LiveStreamer.*`):
+
+```powershell
+# from inside the LiveStreamer folder
+$env:PYTHONPATH = ".."
+python -m pytest tests/ -q
 ```
 
----
+It covers the database and resume logic, subtitle parsing/loading/styling, RTL handling, the
+i18n catalogs and their use in the UI, theming, and the playback watchdog.
 
-## 📄 License
+## Repository layout
 
-Released under the [MIT License](LICENSE) · Copyright © 2026 **SOHAYB N13**
+```
+LiveStreamer/
+├── main.py                  # entry point
+├── LiveStreamer.spec        # PyInstaller recipe
+├── build_windows.ps1        # full release build (bundle + installer)
+├── build.py                 # quick PyInstaller build, for development
+├── requirements.txt         # runtime dependencies
+├── app/                     # application object, lifecycle, paths
+├── config/                  # settings model and manager
+├── database/                # SQLite models and repositories
+├── i18n/                    # translation catalogs and locales
+├── installer/               # Inno Setup script and release readme
+├── player/                  # libVLC engine, state, watchdog, Qt bridge
+├── resources/               # application icon (logo.ico, logo.svg)
+├── services/                # stream, resume, subtitle, event, screenshot services
+├── subtitles/               # parsing, tracks, RTL, styling, rendering
+├── tests/                   # pytest suite
+├── tools/                   # build-time helpers and bundle audit
+└── ui/                      # main window, widgets, dialogs, themes, icons
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).
+
+Security issues: please report them privately rather than in a public issue; see
+[SECURITY.md](SECURITY.md).
