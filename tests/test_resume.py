@@ -15,6 +15,9 @@ geometry, and that the window routes Continue/Restart correctly) are covered by
 from __future__ import annotations
 
 import os
+import queue
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -544,7 +547,9 @@ def _stub_backend(player: _StubPlayer):
     # The seek pipeline state the backend now carries.  Set explicitly so a future rename
     # fails loudly here rather than silently skipping the new logic.
     backend._seek_generation = 0
-    backend._seek_target_ms = 0
+    # ``None`` is the "no viewer seek outstanding" sentinel; ``0`` is a legitimate target
+    # (the start of the media), which a burst of Left Arrow presses clamps to.
+    backend._seek_target_ms = None
     backend._seek_served_generation = 0
     backend._last_valid_position_ms = 0
     # Confirmation/retry bookkeeping.  A deadline of 0 means "not yet armed"; an
@@ -554,6 +559,12 @@ def _stub_backend(player: _StubPlayer):
     backend._pending_seek_deadline = 0.0
     backend._seek_issued_at = 0.0
     backend._seek_deadline = 0.0
+    # The single-issuer claim, the position the outstanding seek was issued from, and the
+    # buffering flag.  All three are read by the viewer-seek path; ``_is_buffering`` False is
+    # the conservative answer ("libVLC has not reported a buffer").
+    backend._seek_issuing = False
+    backend._seek_issued_position = 0
+    backend._is_buffering = False
     backend._last_clock_advance_at = 0.0
     backend._transient_errors = 0
     # The duration libVLC last reported for ``_last_uri``, kept across a stop.  Zero means
@@ -873,7 +884,7 @@ class TestAnUnconfirmedSeekIsRetriedNotLost:
 
         assert player.set_time_calls == [86_000]
         assert results and results[-1].success is True, results
-        assert backend._seek_target_ms == 0
+        assert backend._seek_target_ms is None
 
     def test_a_seek_is_confirmed_by_the_clock_not_by_the_return_value(self) -> None:
         """The confirmation tolerance must absorb a landed seek's own drift."""
@@ -1106,4 +1117,399 @@ class TestShutdownDoesNotBlockTheGuiThread:
 
         source = inspect.getsource(VLCBackend.shutdown)
         assert "_shutdown_done" in source
+
+
+# ======================================================================================
+# Regression: the 10-second seek (Right / Left Arrow)
+# ======================================================================================
+#: A realistic duration.  The seek margin is expressed against it, so a boundary test needs a
+#: number rather than the 3 000 000 the other stubs use.
+_DURATION_MS = 7_817_674
+
+
+class _SeekPlayer(_StubPlayer):
+    """``_StubPlayer`` with a controllable *response* to a seek, and call accounting.
+
+    ``_StubPlayer.set_time`` lands the seek synchronously, which is the local-file case.  A
+    network stream is the opposite: the transport stays exactly where it was until the
+    demuxer has fetched the new byte range.  ``landing`` selects between the two, and the
+    play/stop/media counters exist so a test can prove a seek is a seek and never a teardown.
+    """
+
+    def __init__(
+        self,
+        *,
+        landing: bool = True,
+        playing: bool = True,
+        seekable: bool = True,
+        length: int = _DURATION_MS,
+    ) -> None:
+        super().__init__(seekable=seekable, length=length)
+        self.landing = landing
+        self.playing = playing
+        self.positions: list[float] = []
+        self.play_calls = 0
+        self.stop_calls = 0
+        self.media_set_calls = 0
+
+    def set_time(self, value: int) -> None:
+        self.set_time_calls.append(value)
+        if self.landing:
+            self.time = value
+
+    def set_position(self, fraction: float) -> int:
+        self.positions.append(fraction)
+        return 0
+
+    def is_playing(self) -> bool:
+        return self.playing
+
+    def play(self) -> int:
+        self.play_calls += 1
+        return 0
+
+    def stop(self) -> None:
+        self.stop_calls += 1
+
+    def set_media(self, _media) -> None:
+        self.media_set_calls += 1
+
+
+def _seek_backend(player: _SeekPlayer, *, state: PlaybackState = PlaybackState.PLAYING):
+    """A stub backend whose stream is live and ready to seek.
+
+    The command queue is a real, *unconsumed* queue: the point of most of these tests is that
+    ``seek()`` only posts work, so nothing may reach libVLC until a caller drives
+    ``_apply_seek`` explicitly — exactly as the command thread would.
+    """
+    backend = _stub_backend(player)
+    backend._command_queue = queue.Queue()
+    backend._state = state
+    backend._pending_seek_reached = 5_000
+    backend._is_buffering = False
+    return backend
+
+
+class TestATenSecondSeekIsIssuedOncePerRequest:
+    def test_the_keypress_never_touches_libvlc(self) -> None:
+        """The GUI thread must only pay for a queue put, however slow the seek turns out to be."""
+        player = _SeekPlayer(landing=False)
+        backend = _seek_backend(player)
+
+        backend.seek(120_000)
+
+        assert player.set_time_calls == [], "the keyboard handler waited on libVLC"
+        func, _args, _kwargs, _on_error = backend._command_queue.get_nowait()
+        assert func == backend._apply_seek
+
+    def test_the_command_thread_and_the_poller_cannot_both_issue(self) -> None:
+        """Two ``set_time`` calls for one target abort each other on a network stream.
+
+        ``_seek_issued_at`` is reset by every new request, so the check-then-act that guarded
+        the issue let both the command thread and the poller observe "nothing issued yet" and
+        each hand libVLC a seek.  The second one drops the byte-range fetch the first had just
+        started, which is why the same keystroke could be instant or never arrive.
+        """
+        player = _SeekPlayer(landing=False)
+        backend = _seek_backend(player)
+
+        backend.seek(120_000)
+        generation = backend._seek_generation
+        backend._apply_seek(generation)  # the command thread
+        backend._apply_seek(generation)  # the poller, one tick later
+        backend._apply_seek(generation)
+
+        assert player.set_time_calls == [120_000], player.set_time_calls
+        assert player.positions == [], "the fractional API is not a second control"
+
+    def test_a_second_thread_cannot_issue_while_the_first_is_inside(self) -> None:
+        entered = threading.Event()
+        release = threading.Event()
+
+        class Slow(_SeekPlayer):
+            def set_time(self, value: int) -> None:
+                entered.set()
+                release.wait(5.0)
+                super().set_time(value)
+
+        player = Slow(landing=False)
+        backend = _seek_backend(player)
+        backend.seek(120_000)
+        generation = backend._seek_generation
+
+        first = threading.Thread(target=backend._apply_seek, args=(generation,))
+        first.start()
+        try:
+            assert entered.wait(5.0), "the first issuer never reached libVLC"
+            # The poller fires while the command thread is still inside the issue.
+            backend._apply_seek(generation)
+        finally:
+            release.set()
+            first.join(5.0)
+
+        assert player.set_time_calls == [120_000], player.set_time_calls
+
+    def test_an_older_request_never_overrides_a_newer_one(self) -> None:
+        """A queued command for a superseded generation must be a no-op."""
+        player = _SeekPlayer(landing=False)
+        backend = _seek_backend(player)
+        player.time = 60_000
+
+        backend.seek(70_000)
+        stale = backend._seek_generation
+        backend.seek(80_000)
+        backend._apply_seek(stale)
+
+        assert player.set_time_calls == []
+        backend._apply_seek(backend._seek_generation)
+        assert player.set_time_calls == [80_000]
+
+    def test_a_burst_reports_exactly_one_seek_completion(self) -> None:
+        from LiveStreamer.player.events import SeekCompleted
+
+        player = _SeekPlayer(landing=False)
+        backend = _seek_backend(player)
+        player.time = 60_000
+        results: list[SeekCompleted] = []
+        backend.events.subscribe(SeekCompleted, results.append)
+
+        for _ in range(10):
+            backend.seek_relative(10_000)
+        backend._apply_seek(backend._seek_generation)
+        backend._apply_seek(backend._seek_generation)
+        backend._apply_seek(backend._seek_generation)
+
+        assert player.set_time_calls == [160_000]
+        assert len(results) == 1, results
+
+
+class TestARetryNeverCancelsTheSeekItIsRetrying:
+    """The root cause of the intermittent 10-second seek.
+
+    ``access_http`` answers a seek by aborting the current request and issuing a fresh
+    ``Range``, and a fresh range on this CDN costs about 3 s (TTFB) while the retry cadence
+    was 1 s.  So a slow seek was cancelled and restarted, over and over, until its whole
+    15 s budget was spent — while an un-cached byte range could never win.  When the range was
+    already cached the same keystroke landed inside the first second, which is why the same
+    keypress was sometimes instant and sometimes never arrived.
+    """
+
+    @staticmethod
+    def _issue_once(player: _SeekPlayer, backend) -> None:
+        backend.seek(120_000)
+        backend._apply_seek(backend._seek_generation)
+        assert player.set_time_calls == [120_000]
+        # Make the retry due, without waiting for it.
+        backend._seek_issued_at = time.monotonic() - 2.0
+
+    def test_a_buffering_input_is_left_alone(self) -> None:
+        player = _SeekPlayer(landing=False)
+        backend = _seek_backend(player)
+        self._issue_once(player, backend)
+
+        backend._is_buffering = True  # the reposition has told us it is filling its buffer
+        backend._apply_seek(backend._seek_generation)
+
+        assert player.set_time_calls == [120_000], "an in-flight reposition was cancelled"
+
+    def test_a_progressing_transport_is_left_alone(self) -> None:
+        player = _SeekPlayer(landing=False)
+        backend = _seek_backend(player)
+        self._issue_once(player, backend)
+
+        player.time = 60_500  # the clock moved after the request was made
+        backend._apply_seek(backend._seek_generation)
+
+        assert player.set_time_calls == [120_000], "a seek being serviced was cancelled"
+
+    def test_a_seek_the_input_ignored_is_still_retried(self) -> None:
+        """Frozen and not buffering is the one case that really is a dropped request."""
+        player = _SeekPlayer(landing=False)
+        backend = _seek_backend(player)
+        self._issue_once(player, backend)
+
+        assert player.time == 0 and backend._seek_issued_position == 0
+        backend._apply_seek(backend._seek_generation)
+
+        assert player.set_time_calls == [120_000, 120_000]
+        assert player.positions, "the retry offers the fractional fallback"
+
+    def test_the_retry_cadence_is_still_respected(self) -> None:
+        player = _SeekPlayer(landing=False)
+        backend = _seek_backend(player)
+
+        backend.seek(120_000)
+        backend._apply_seek(backend._seek_generation)
+        backend._apply_seek(backend._seek_generation)  # not yet due
+
+        assert player.set_time_calls == [120_000]
+
+    def test_the_request_is_abandoned_without_being_re_issued(self) -> None:
+        player = _SeekPlayer(landing=False)
+        backend = _seek_backend(player)
+        self._issue_once(player, backend)
+
+        backend._seek_deadline = time.monotonic() - 1.0
+        backend._apply_seek(backend._seek_generation)
+
+        assert backend._seek_target_ms is None
+        assert player.set_time_calls == [120_000], "an impossible seek must not be hammered"
+
+
+class TestSeekBoundariesAndAccumulation:
+    def _pressed(self, backend, delta_ms: int) -> None:
+        backend.seek_relative(delta_ms)
+
+    def test_five_rapid_forward_presses_accumulate(self) -> None:
+        player = _SeekPlayer(landing=False)
+        backend = _seek_backend(player)
+        player.time = 60_000
+
+        for _ in range(5):
+            self._pressed(backend, 10_000)
+
+        assert backend._seek_target_ms == 110_000
+
+    def test_ten_rapid_forward_presses_accumulate(self) -> None:
+        player = _SeekPlayer(landing=False)
+        backend = _seek_backend(player)
+        player.time = 60_000
+
+        for _ in range(10):
+            self._pressed(backend, 10_000)
+
+        assert backend._seek_target_ms == 160_000
+
+    def test_ten_rapid_backward_presses_clamp_at_the_start(self) -> None:
+        """Left × 10 from 60 s is 00:00 — and the request is still applied.
+
+        ``0`` used to double as the "nothing outstanding" sentinel, so a burst that added up
+        to the start of the media was silently dropped: no seek was issued and playback just
+        carried on from where it was.
+        """
+        player = _SeekPlayer(landing=False)
+        backend = _seek_backend(player)
+        player.time = 60_000
+
+        for _ in range(10):
+            self._pressed(backend, -10_000)
+
+        assert backend._seek_target_ms == 0
+        backend._apply_seek(backend._seek_generation)
+        assert player.set_time_calls == [0]
+
+    def test_a_mixed_burst_accumulates_in_order(self) -> None:
+        player = _SeekPlayer(landing=False)
+        backend = _seek_backend(player)
+        player.time = 60_000
+
+        for delta in (10_000, 10_000, 10_000, -10_000):
+            self._pressed(backend, delta)
+
+        assert backend._seek_target_ms == 80_000
+
+    def test_a_seek_past_the_end_is_clamped_when_it_is_made(self) -> None:
+        from LiveStreamer.player.vlc_backend import _SEEK_END_MARGIN_MS
+
+        player = _SeekPlayer(landing=True, length=100_000)
+        backend = _seek_backend(player)
+
+        backend.seek(999_000)
+        assert backend._seek_target_ms == 100_000 - _SEEK_END_MARGIN_MS
+
+        backend._apply_seek(backend._seek_generation)
+        assert player.set_time_calls == [100_000 - _SEEK_END_MARGIN_MS]
+        assert backend._seek_target_ms is None, (
+            "a target beyond the media can never be confirmed, and retrying it made libVLC "
+            "report EndReached — which the UI reads as 'the film finished'"
+        )
+
+    def test_a_negative_target_never_reaches_libvlc_as_a_negative_timestamp(self) -> None:
+        player = _SeekPlayer(landing=False)
+        backend = _seek_backend(player)
+        player.time = 60_000
+
+        backend.seek(-5_000)
+        backend._apply_seek(backend._seek_generation)
+
+        assert player.set_time_calls == [0]
+
+
+class TestASeekIsAppliedWhateverTheTransportIsDoing:
+    def test_a_seek_while_paused_is_issued(self) -> None:
+        """libVLC reports ``is_playing() == False`` for a *paused* player.
+
+        Requiring it unconditionally meant a paused seek was never issued: the request sat in
+        ``_seek_target_ms`` until playback resumed, at which point the picture jumped then.
+        """
+        player = _SeekPlayer(landing=True, playing=False)
+        backend = _seek_backend(player, state=PlaybackState.PAUSED)
+
+        backend.seek(120_000)
+        backend._apply_seek(backend._seek_generation)
+
+        assert player.set_time_calls == [120_000]
+        assert backend._seek_target_ms is None
+
+    def test_a_seek_before_the_stream_is_live_is_held_not_dropped(self) -> None:
+        """Seeking a demuxer that has produced nothing wedges it (measured); the request
+        therefore waits for the clock rather than being fired or thrown away."""
+        player = _SeekPlayer(landing=True)
+        backend = _seek_backend(player, state=PlaybackState.BUFFERING)
+
+        backend.seek(120_000)
+        backend._apply_seek(backend._seek_generation)
+        assert player.set_time_calls == []
+        assert backend._seek_target_ms == 120_000, "the target must be preserved"
+
+        # The demuxer proves it is decoding, and the held request lands.
+        backend._state = PlaybackState.PLAYING
+        backend._apply_seek(backend._seek_generation)
+        assert player.set_time_calls == [120_000]
+
+
+class TestThePendingTargetIsTheReportedPosition:
+    def test_the_target_replaces_the_stale_reading_while_outstanding(self) -> None:
+        """The transport keeps reporting where the demuxer still is until a network
+        reposition completes; republishing that reading is what dragged the timeline backwards
+        after a forward seek and then forwards again."""
+        player = _SeekPlayer(landing=False)
+        backend = _seek_backend(player)
+
+        backend.seek(120_000)
+        assert backend._reported_position_ms(0) == 0, "not issued yet — report the transport"
+
+        backend._apply_seek(backend._seek_generation)
+        assert player.time == 0, "the transport has not moved yet"
+        assert backend._reported_position_ms(0) == 120_000
+
+        player.time = 120_000
+        backend._apply_seek(backend._seek_generation)
+        assert backend._seek_target_ms is None
+        assert backend._reported_position_ms(120_000) == 120_000
+
+    def test_a_request_that_never_reached_libvlc_is_not_reported(self) -> None:
+        player = _SeekPlayer(landing=False)
+        backend = _seek_backend(player, state=PlaybackState.OPENING)
+
+        backend.seek(120_000)
+
+        assert backend._reported_position_ms(0) == 0
+
+
+class TestASeekIsNeverARestart:
+    def test_seeking_never_plays_stops_or_recreates_the_media(self) -> None:
+        player = _SeekPlayer(landing=False)
+        backend = _seek_backend(player)
+        player.time = 60_000
+
+        for _ in range(10):
+            backend.seek_relative(10_000)
+        backend._apply_seek(backend._seek_generation)
+        backend._apply_seek(backend._seek_generation)
+
+        assert player.set_time_calls == [160_000]
+        assert player.play_calls == 0
+        assert player.stop_calls == 0
+        assert player.media_set_calls == 0
 

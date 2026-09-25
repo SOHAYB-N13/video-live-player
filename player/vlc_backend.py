@@ -418,6 +418,13 @@ def _supports_start_time(kind: StreamKind, *, resource_is_finite: bool) -> bool:
 #: media time that passes while the decision is made.
 _SEEK_CONFIRM_TOLERANCE_MS = 2_000
 
+#: How close to the end of the media a seek may be placed.  Asking for exactly ``duration``
+#: makes libVLC report ``EndReached`` instead of a position — the UI correctly reads that as
+#: "the film finished" — so a boundary seek could never be confirmed, was retried for its
+#: whole budget, and then advanced the playlist, which reads as "the player restarted".
+#: The margin leaves the last few hundred milliseconds of the media unreachable.
+_SEEK_END_MARGIN_MS = 200
+
 #: How often an unconfirmed seek is handed to libVLC again.
 _SEEK_RETRY_INTERVAL_S = 1.0
 
@@ -513,12 +520,30 @@ class VLCBackend(MediaEngine):
         #: ``_pending_seek_ms``.  Both intents used to share that one field, which made the
         #: resume retry logic re-issue the viewer's last seek (see ``_apply_seek``).
         self._seek_generation = 0
-        self._seek_target_ms = 0
+        #: The newest viewer seek, or ``None`` when none is outstanding.  ``None`` and not
+        #: ``0`` is the sentinel on purpose: seeking to the start of the media is a legitimate
+        #: request (it is where a burst of Left Arrow presses ends up), and with ``0`` doubling
+        #: as "nothing outstanding" such a burst could neither be accumulated nor applied —
+        #: the request was silently dropped and playback simply continued.
+        self._seek_target_ms: int | None = None
         #: When the outstanding user seek was last handed to libVLC, and when it gives up.
         #: An unconfirmed request is retried on this cadence and then abandoned, so a
         #: transport that cannot seek is not hammered and a request is never silently lost.
         self._seek_issued_at = 0.0
         self._seek_deadline = 0.0
+        #: The transport position observed when the outstanding seek was last handed to
+        #: libVLC, and a flag proving that a decision-and-issue is already running.
+        #: Together they make "issue this seek" atomic and non-repeating: several threads
+        #: (the command thread, the poller and libVLC's own event threads) all retry an
+        #: outstanding request, and each one that reached ``set_time`` used to abort the
+        #: byte-range fetch the previous one had just started.
+        self._seek_issued_position = 0
+        self._seek_issuing = False
+        #: Whether libVLC has reported that it is filling its buffer.  A seek on a network
+        #: stream *is* a re-buffer — the demuxer aborts the current HTTP request and issues a
+        #: fresh ``Range`` — so while this is true the reposition is in progress and must not
+        #: be interrupted by a retry.
+        self._is_buffering = False
         #: The generation the command thread has already acted on, so a burst of presses
         #: cannot turn into a burst of competing network seeks.
         self._seek_served_generation = 0
@@ -903,7 +928,7 @@ class VLCBackend(MediaEngine):
             # request that is still queued for the *previous* media a no-op, so a keystroke
             # cannot arrive just after a reload and jump the new stream somewhere arbitrary.
             self._seek_generation += 1
-            self._seek_target_ms = 0
+            self._seek_target_ms = None
             self._seek_served_generation = 0
             self._seek_issued_at = 0.0
             self._seek_deadline = 0.0
@@ -1083,7 +1108,7 @@ class VLCBackend(MediaEngine):
             # A stop cancels outstanding seeks: applying one afterwards would move a stream
             # that is no longer playing, and a queued stale request must not survive it.
             self._seek_generation += 1
-            self._seek_target_ms = 0
+            self._seek_target_ms = None
             self._seek_issued_at = 0.0
             self._seek_deadline = 0.0
         self._set_state(PlaybackState.STOPPED, "stop()")
@@ -1097,11 +1122,23 @@ class VLCBackend(MediaEngine):
         outstanding target makes the presses accumulate, and the clamp keeps the result
         inside the media.
         """
-        base = self._seek_target_ms or self.position_ms
-        target = max(0, base + int(delta_ms))
+        outstanding = self._seek_target_ms
+        base = outstanding if outstanding is not None else self.position_ms
+        return self._clamp_seek_target(base + int(delta_ms))
+
+    def _clamp_seek_target(self, position_ms: int) -> int:
+        """Clamp a requested position to the media's seekable range.
+
+        Applied where the request is *made*, so the value ``_seek_landed`` compares against is
+        the value libVLC was actually given.  Clamping only inside the issue path left the
+        stored target past the end of the media, which made a boundary seek impossible to
+        confirm — and when it did land, libVLC reported ``EndReached`` and the UI advanced to
+        the next playlist item, which reads as "the player restarted".
+        """
+        target = max(0, int(position_ms))
         duration = self.duration_ms
         if duration > 0:
-            target = min(target, max(0, duration - 200))
+            target = min(target, max(0, duration - _SEEK_END_MARGIN_MS))
         return target
 
     def seek(self, position_ms: int) -> None:
@@ -1114,21 +1151,30 @@ class VLCBackend(MediaEngine):
         """
         with self._lock:
             self._seek_generation += 1
-            self._seek_target_ms = max(0, int(position_ms))
+            self._seek_target_ms = self._clamp_seek_target(position_ms)
             self._seek_issued_at = 0.0
             self._seek_deadline = 0.0
+            self._seek_issued_position = 0
             generation = self._seek_generation
         self._post_command(self._apply_seek, generation)
 
     def _apply_seek(self, generation: int) -> None:
-        """Execute the newest seek request.  Runs on the command thread.
+        """Execute the newest seek request.
 
-        Three rules, each the answer to a measured failure:
+        Reached from the command thread (the usual path), from the poller, and from libVLC's
+        own event threads — every one of which retries an outstanding request.  The decision
+        to hand the request to libVLC is therefore **claimed atomically**: exactly one caller
+        may be inside :meth:`_run_seek_attempt` at a time.  Without the claim, the
+        check-then-act on ``_seek_issued_at`` let two callers each read "nothing issued yet"
+        and each call ``set_time``; on a network stream the second call aborts the byte-range
+        fetch the first had just started, so neither deigned to land.
 
-        **Latest wins.**  A request that a newer one has already superseded is dropped rather
-        than executed.  One ``set_time`` per keypress means each seek tears down the demuxer
-        position the previous one had just established — the "competing network seeks" that
-        make a seek feel like a reload.
+        The request itself keeps three rules, each the answer to a measured failure:
+
+        **Latest wins.**  A request a newer one has already superseded is dropped rather than
+        executed, so a burst of presses coalesces into the newest target instead of a queue of
+        competing network seeks.  One ``set_time`` per keypress means each seek tears down the
+        demuxer position the previous one had just established.
 
         **Never seek a demuxer that has produced nothing.**  ``is_seekable()`` is not a usable
         guard: measured against the user's CDN it reports ``True`` with ``duration=0``,
@@ -1138,12 +1184,17 @@ class VLCBackend(MediaEngine):
         what eventually surfaces as a transport error, which the watchdog used to answer by
         reloading the URL from the beginning.
 
-        **An unconfirmed request is retried, never dropped.**  The request stays in
-        ``_seek_target_ms`` until the transport is *observed* to be at the target.  The
-        previous implementation cleared it as soon as it had called ``set_time``, so a seek
-        that libVLC accepted but did not honour left the viewer at the old position with
-        nothing outstanding to try again — and because ``set_time`` returns ``None`` in
-        python-vlc (see :meth:`_request_seek`) that path was taken on *every* seek.
+        **An unconfirmed request is retried, never dropped — but a retry must not cancel the
+        seek it is retrying.**  The request stays in ``_seek_target_ms`` until the transport is
+        *observed* to be at the target.  Clearing it as soon as ``set_time`` had been called is
+        what once left a seek that libVLC accepted but did not honour with nothing outstanding
+        to try again (and because ``set_time`` returns ``None`` in python-vlc — see
+        :meth:`_request_seek` — that path was taken on *every* seek).  The opposite mistake is
+        just as costly: handing libVLC ``set_time`` twice for the same target restarts the
+        reposition, because ``access_http`` answers a seek by aborting the current request and
+        issuing a fresh ``Range`` — and a fresh range costs seconds.  So a request that is
+        still being serviced is left alone, and only one the input demonstrably ignored is
+        re-issued (see :meth:`_seek_response_pending`).
         """
         with self._lock:
             if generation != self._seek_generation:
@@ -1154,9 +1205,22 @@ class VLCBackend(MediaEngine):
                 )
                 return
             target = self._seek_target_ms
+            if target is None:
+                return
+            if self._seek_issuing:
+                # Another caller is already executing this request (or a newer one).  Bailing
+                # out here is what keeps the network from being handed two seeks at once; the
+                # poller re-enters on its next tick if the request is still outstanding.
+                return
+            self._seek_issuing = True
+        try:
+            self._run_seek_attempt(generation, target)
+        finally:
+            with self._lock:
+                self._seek_issuing = False
 
-        if target <= 0:
-            return
+    def _run_seek_attempt(self, generation: int, target: int) -> None:
+        """Decide whether *target* may be handed to libVLC now, and do it exactly once."""
         if not self._input_is_live():
             self._log.debug("seek to %d ms deferred: the input is not decoding yet", target)
             return  # left outstanding on purpose; a later event retries it
@@ -1166,7 +1230,29 @@ class VLCBackend(MediaEngine):
             return
 
         now = time.monotonic()
-        if self._seek_deadline and now >= self._seek_deadline:
+        expired = False
+        retry = False
+        with self._lock:
+            if generation != self._seek_generation:
+                return  # superseded while this attempt was being decided
+            if self._seek_deadline and now >= self._seek_deadline:
+                expired = True
+            else:
+                retry = bool(self._seek_issued_at)
+                if retry:
+                    if now - self._seek_issued_at < _SEEK_RETRY_INTERVAL_S:
+                        return
+                    if self._seek_response_pending():
+                        # The demuxer is still working on the request it was already given.
+                        # Re-issuing it here would abort that work — this is the bug that made
+                        # a slow seek into a seek that never completed.
+                        return
+                else:
+                    self._seek_deadline = now + _SEEK_GIVE_UP_S
+                self._seek_issued_at = now
+                self._seek_issued_position = self.position_ms
+
+        if expired:
             self._log.warning(
                 "gave up restoring the seek to %d ms after %.0f s; the transport is at %d ms",
                 target,
@@ -1175,26 +1261,47 @@ class VLCBackend(MediaEngine):
             )
             self._complete_seek(generation, target)
             return
-        if self._seek_issued_at and now - self._seek_issued_at < _SEEK_RETRY_INTERVAL_S:
-            return
 
-        if not self._seek_issued_at:
-            self._seek_deadline = now + _SEEK_GIVE_UP_S
-        self._seek_issued_at = now
-        self._issue_seek(target)
+        # Only a *second* attempt is allowed the fractional API as a fallback, which is what
+        # rescues the few demuxers that ignore ``set_time`` (certain HLS implementations).
+        # Sending both back to back on every attempt doubles the number of seek controls
+        # libVLC must service for a single keystroke, so the first attempt uses ``set_time``
+        # alone.
+        self._issue_seek(target, allow_position_fallback=retry)
         if self._seek_landed(target):
             # Serviced synchronously; retire the request now rather than on the next tick.
             self._complete_seek(generation, target)
+
+    def _seek_response_pending(self) -> bool:
+        """Whether libVLC is still working on the seek it was last asked for.
+
+        A seek on a progressive HTTP stream is not instant: the demuxer aborts the current
+        request, issues a fresh ``Range`` and waits for the CDN to answer.  Interrupting that
+        with a second ``set_time`` for the same target throws the work away and starts over.
+        Any one of three independent pieces of evidence says the work is still in flight:
+
+        * libVLC reported it is buffering — a reposition *is* a re-buffer;
+        * the transport clock has moved since the request was made, so the input is producing
+          and the seek is being serviced;
+        * playback is paused, where the clock cannot move and there is therefore no evidence
+          either way — so a request that cannot be observed is not interrupted either.
+        """
+        if self._is_buffering:
+            return True
+        if self._state is PlaybackState.PAUSED:
+            return True
+        return self.position_ms != self._seek_issued_position
 
     def _complete_seek(self, generation: int, target: int) -> None:
         """Retire an outstanding seek request, if it is still the current one."""
         with self._lock:
             if generation != self._seek_generation:
                 return
-            self._seek_target_ms = 0
+            self._seek_target_ms = None
             self._seek_served_generation = generation
             self._seek_issued_at = 0.0
             self._seek_deadline = 0.0
+            self._seek_issued_position = 0
         self._log.debug("seek to %d ms served", target)
 
     def _seek_landed(self, target: int) -> bool:
@@ -1205,7 +1312,7 @@ class VLCBackend(MediaEngine):
         """
         return abs(self.position_ms - target) <= _SEEK_CONFIRM_TOLERANCE_MS
 
-    def _request_seek(self, target: int) -> None:
+    def _request_seek(self, target: int, *, allow_position_fallback: bool = False) -> None:
         """Hand *target* to libVLC.
 
         The return value is deliberately discarded.  python-vlc declares
@@ -1217,33 +1324,38 @@ class VLCBackend(MediaEngine):
         never being advanced by a seek — so a recovery returned the viewer to the position
         *before* their last seek — and ``SeekCompleted(success=False)`` on every seek.
 
-        The fractional API is still tried as a fallback, because it succeeds on some demuxers
-        where ``set_time`` does not (notably certain HLS implementations); which one worked
-        is not observable, so both are simply attempted.
+        ``set_position`` is the fractional equivalent and is issued only as a *fallback*, on a
+        second attempt at a target ``set_time`` did not move the transport to.  It used to be
+        sent immediately after every ``set_time`` whenever the clock had not already moved —
+        which, on a network stream, is always — so a single keystroke handed libVLC two seek
+        controls for the same instant.  ``access_http`` answers a seek by aborting the current
+        request and issuing a fresh ``Range``, so the second control cancelled the fetch the
+        first had just started.  Some demuxers (certain HLS implementations) honour only the
+        fractional form, which is why it is kept at all.
         """
         try:
             self._player.set_time(target)
         except Exception:  # noqa: BLE001 - a refused seek must not raise into the caller
             self._log.debug("set_time(%d) raised", target, exc_info=True)
+        if not allow_position_fallback:
+            return
         duration = self.duration_ms
-        if duration > 0 and not self._seek_landed(target):
+        if duration > 0:
             try:
                 self._player.set_position(max(0.0, min(1.0, target / duration)))
             except Exception:  # noqa: BLE001
                 self._log.debug("set_position(%d/%d) raised", target, duration, exc_info=True)
 
-    def _issue_seek(self, target: int) -> None:
+    def _issue_seek(self, target: int, *, allow_position_fallback: bool = False) -> None:
         """Hand *target* to libVLC and publish the measured outcome.
 
         A refused seek is reported, not swallowed, and never triggers a reload: the media is
         still loaded and still playable, so the correct response is to stay where the stream
         actually is and let the outstanding request try again.
         """
-        duration = self.duration_ms
-        if duration > 0:
-            target = min(target, max(0, duration - 200))
+        target = self._clamp_seek_target(target)
 
-        self._request_seek(target)
+        self._request_seek(target, allow_position_fallback=allow_position_fallback)
 
         # The viewer's *intent* is what a recovery must return to, not wherever the stream
         # happened to be before the seek.  Recorded here, before the outcome is known, so a
@@ -1263,7 +1375,7 @@ class VLCBackend(MediaEngine):
         the first moment the transport clock proves frames are flowing.
         """
         with self._lock:
-            if not self._seek_target_ms:
+            if self._seek_target_ms is None:
                 return
             generation = self._seek_generation
         self._apply_seek(generation)
@@ -1815,12 +1927,18 @@ class VLCBackend(MediaEngine):
             except Exception:  # noqa: BLE001
                 percent = 100
         percent = max(0, min(100, percent))
+        # libVLC reports the fill level as it goes and finishes with 100.  This flag is what
+        # tells the seek path that the demuxer is mid-reposition, so a retry must not abort
+        # the byte-range fetch it has already started — see ``_seek_response_pending``.
+        self._is_buffering = percent < 100
         if self._state not in (PlaybackState.PLAYING, PlaybackState.PAUSED):
             self._set_state(PlaybackState.BUFFERING, "libvlc buffering")
         self.events.publish(BufferingProgress(percent=percent))
 
     def _on_playing(self, _event: Any) -> None:
         self._set_state(PlaybackState.PLAYING, "libvlc playing")
+        # Frames are flowing again, so whatever buffer was being filled has been filled.
+        self._is_buffering = False
         self.events.publish(
             ConnectionStateChanged(connected=True, detail="stream connected")
         )
@@ -1899,10 +2017,13 @@ class VLCBackend(MediaEngine):
         if self._pending_seek_issued_at and now - self._pending_seek_issued_at < _SEEK_RETRY_INTERVAL_S:
             return
 
-        if not self._pending_seek_issued_at:
+        first_attempt = not self._pending_seek_issued_at
+        if first_attempt:
             self._pending_seek_deadline = now + _SEEK_GIVE_UP_S
         self._pending_seek_issued_at = now
-        self._request_seek(target)
+        # The fractional API is the fallback for a demuxer that ignored ``set_time``, so it is
+        # offered on a retry rather than alongside the first attempt.
+        self._request_seek(target, allow_position_fallback=not first_attempt)
         # The intent is recorded even before it is confirmed, so a fault during the
         # reposition still recovers to the position the viewer asked for.
         self._last_valid_position_ms = target
@@ -1930,15 +2051,19 @@ class VLCBackend(MediaEngine):
         ``PAUSED`` counts as live.  The arm flag is a running maximum, so it can only be set
         by a stream that has already decoded; a viewer who pauses and then presses Right
         Arrow is asking for a normal seek, and refusing it until they unpause is not a
-        behaviour any desktop player has.
+        behaviour any desktop player has.  ``is_playing()`` is therefore only consulted in the
+        PLAYING state — libVLC reports ``False`` for a *paused* player, so requiring it
+        unconditionally is what made a seek issued while paused sit in ``_seek_target_ms``
+        until playback resumed, at which point the picture jumped.
         """
         if self._state not in (PlaybackState.PLAYING, PlaybackState.PAUSED):
             return False
-        try:
-            if not self._player.is_playing():
-                return False
-        except Exception:  # noqa: BLE001 - a backend quirk must not block the resume
-            pass
+        if self._state is PlaybackState.PLAYING:
+            try:
+                if not self._player.is_playing():
+                    return False
+            except Exception:  # noqa: BLE001 - a backend quirk must not block the seek
+                pass
         return self._pending_seek_reached >= self._PENDING_SEEK_ARM_MS
 
     def _clear_error_nudge(self) -> None:
@@ -2160,6 +2285,26 @@ class VLCBackend(MediaEngine):
     # ==================================================================================
     # Poller
     # ==================================================================================
+    def _reported_position_ms(self, position_ms: int) -> int:
+        """The position the UI should be shown for a transport reading of *position_ms*.
+
+        Normally that is the reading itself.  While a viewer seek is outstanding *and has
+        been handed to libVLC*, it is the requested target instead: the transport keeps
+        reporting where the demuxer still is until the reposition completes, and republishing
+        that reading is what made the timeline jump backwards after a forward seek and then
+        forwards again once the new byte range arrived.  The target is the viewer's intent,
+        and it is the only value that cannot be stale.
+
+        The target stops being reported the moment the request is retired — on landing, on
+        giving up, or on a superseding request (all of which go through ``_complete_seek`` or
+        reset ``_seek_issued_at``) — so the real reading takes over again and a seek that
+        never lands is corrected rather than papered over.
+        """
+        target = self._seek_target_ms
+        if target is not None and self._seek_issued_at:
+            return target
+        return position_ms
+
     def _poll_loop(self) -> None:
         """Sample transport state at a steady rate and publish only changes.
 
@@ -2168,6 +2313,7 @@ class VLCBackend(MediaEngine):
         slower schedule than the position.
         """
         last_position = -1
+        last_reported = -1
         last_duration = -1
         last_stats = 0.0
 
@@ -2202,29 +2348,42 @@ class VLCBackend(MediaEngine):
                 # the input dies and ``get_time()`` starts reporting 0.
                 self._pending_seek_reached = max(self._pending_seek_reached, position)
                 if position != last_position:
+                    last_position = position
                     # The transport moved: the input is alive.  This timestamp is the
                     # evidence ``_input_is_still_producing`` uses to tell a transient libVLC
                     # error from a fatal one.  Any change counts, including the jump a
                     # backward seek produces.
                     self._last_clock_advance_at = time.monotonic()
                     # The input is producing again, so any in-place re-fetch of a failed
-                    # input has done its job and the next failure earns a fresh attempt.
+                    # input has done its job and the next failure earns a fresh attempt — and
+                    # nothing is still waiting on a buffer.
                     self._clear_error_nudge()
-                if position > 0 and self._state is PlaybackState.PLAYING:
+                    self._is_buffering = False
+                if (
+                    position > 0
+                    and self._state is PlaybackState.PLAYING
+                    and self._seek_target_ms is None
+                ):
+                    # Not while a viewer seek is outstanding: ``_issue_seek`` has already
+                    # pinned this to the requested position, and the transport keeps reporting
+                    # where the demuxer still *is* until the reposition completes.  Trusting
+                    # that reading would make a recovery restore the position the viewer
+                    # seeked away from.
                     self._last_valid_position_ms = position
-                if self._pending_seek_ms > 0 or self._seek_target_ms:
+                if self._pending_seek_ms > 0 or self._seek_target_ms is not None:
                     self._flush_pending_seeks()
 
                 if duration != last_duration:
                     last_duration = duration
                     self.events.publish(LengthChanged(duration_ms=duration))
 
-                if position != last_position:
-                    last_position = position
-                    progress = (position / duration) if duration > 0 else 0.0
+                reported = self._reported_position_ms(position)
+                if reported != last_reported:
+                    last_reported = reported
+                    progress = (reported / duration) if duration > 0 else 0.0
                     self.events.publish(
                         PositionChanged(
-                            position_ms=position,
+                            position_ms=reported,
                             duration_ms=duration,
                             progress=max(0.0, min(1.0, progress)),
                         )

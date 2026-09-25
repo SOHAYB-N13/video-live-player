@@ -295,7 +295,7 @@ def _stub_backend(player):
     backend._pending_seek_issued_at = 0.0
     backend._pending_seek_deadline = 0.0
     backend._seek_generation = 0
-    backend._seek_target_ms = 0
+    backend._seek_target_ms = None
     backend._seek_served_generation = 0
     backend._seek_issued_at = 0.0
     backend._seek_deadline = 0.0
