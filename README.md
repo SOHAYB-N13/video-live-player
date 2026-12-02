@@ -7,7 +7,7 @@
 **Live streams, direct links and local video — in a native Windows window.**
 
 A desktop media player built on **PySide6** with **libVLC embedded in-process**. No browser
-chrome, no external VLC launch, no page pretending to be a player.
+tab, no external VLC launch, no web page pretending to be a player.
 
 [![Release 1.0.0](https://img.shields.io/badge/release-1.0.0-3B82F6?style=flat-square)](https://github.com/SOHAYB-N13/video-live-player/releases/tag/v1.0.0)
 [![Windows 10 / 11 x64](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6?style=flat-square&logo=windows&logoColor=white)](#system-requirements)
@@ -26,7 +26,7 @@ chrome, no external VLC launch, no page pretending to be a player.
 
 | File | Size | What it is |
 | --- | --- | --- |
-| [**LiveStreamer-Setup.exe**](https://github.com/SOHAYB-N13/video-live-player/releases/latest/download/LiveStreamer-Setup.exe) | 76.5 MB | **Recommended.** Windows installer. |
+| [**LiveStreamer-Setup.exe**](https://github.com/SOHAYB-N13/video-live-player/releases/latest/download/LiveStreamer-Setup.exe) | 73 MB | **Recommended.** Windows installer. |
 | [SHA256SUMS.txt](https://github.com/SOHAYB-N13/video-live-player/releases/latest/download/SHA256SUMS.txt) | 166 B | SHA-256 checksums for the published files. |
 | [README.txt](https://github.com/SOHAYB-N13/video-live-player/releases/latest/download/README.txt) | 5.6 KB | Short notes shipped with the release. |
 
