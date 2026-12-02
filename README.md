@@ -1,340 +1,242 @@
+<div align="center">
+
+<img src="resources/logo.svg" width="96" height="96" alt="LiveStreamer" />
+
 # LiveStreamer
 
-**LiveStreamer** is a Windows desktop player for live streams, direct-link video and local
-media files, built on **PySide6** for the interface and **libVLC** for playback.
+**Live streams, direct links and local video — in a native Windows window.**
 
-Paste a direct `http(s)` link, drag a file onto the window, or open a local file — the player
-handles the transport, renders the video into a native Windows surface, and gives you a
-custom control bar with fullscreen, seeking, subtitle and audio controls.
+A desktop media player built on **PySide6** with **libVLC embedded in-process**. No browser
+chrome, no external VLC launch, no page pretending to be a player.
 
-- **Version:** 1.0.0
-- **Platform:** Windows 10 (64-bit) and Windows 11 (64-bit)
-- **Interface:** English, فارسی, العربية, Türkçe, Deutsch, Français, Español, Русский
+[![Release 1.0.0](https://img.shields.io/badge/release-1.0.0-3B82F6?style=flat-square)](https://github.com/SOHAYB-N13/video-live-player/releases/tag/v1.0.0)
+[![Windows 10 / 11 x64](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6?style=flat-square&logo=windows&logoColor=white)](#system-requirements)
+[![PySide6 + libVLC](https://img.shields.io/badge/PySide6-libVLC%203.x-0f172a?style=flat-square)](#architecture)
+[![MIT License](https://img.shields.io/badge/license-MIT-64748b?style=flat-square)](LICENSE)
 
----
+</div>
 
-## Table of contents
+<p align="center">
+  <img src="docs/screenshots/playing.png" alt="LiveStreamer playing a direct HTTP video with the custom controller overlay" width="100%">
+</p>
 
-- [What it is](#what-it-is)
-- [Architecture](#architecture)
-- [Features](#features)
-- [Keyboard shortcuts](#keyboard-shortcuts)
-- [Runtime requirements](#runtime-requirements)
-- [Installation](#installation)
-- [Running from source](#running-from-source)
-- [Building the Windows application](#building-the-windows-application)
-- [Subtitle support](#subtitle-support)
-- [Resume Playback and where data is stored](#resume-playback-and-where-data-is-stored)
-- [Supported languages](#supported-languages)
-- [Tests](#tests)
-- [Repository layout](#repository-layout)
-- [License](#license)
+<p align="center"><sub>Playing a direct HTTP video — Big Buck Bunny from archive.org — with the custom controller overlay.</sub></p>
 
----
+## Download
+
+| File | Size | What it is |
+| --- | --- | --- |
+| [**LiveStreamer-Setup.exe**](https://github.com/SOHAYB-N13/video-live-player/releases/latest/download/LiveStreamer-Setup.exe) | 76.5 MB | **Recommended.** Windows installer. |
+| [SHA256SUMS.txt](https://github.com/SOHAYB-N13/video-live-player/releases/latest/download/SHA256SUMS.txt) | 166 B | SHA-256 checksums for the published files. |
+| [README.txt](https://github.com/SOHAYB-N13/video-live-player/releases/latest/download/README.txt) | 5.6 KB | Short notes shipped with the release. |
+
+Latest release: **[LiveStreamer 1.0.0](https://github.com/SOHAYB-N13/video-live-player/releases/tag/v1.0.0)**.
+
+**SHA-256 for the installer**
+
+```text
+0bc3f4cb5444eb6b2b260710cb415a2c7e9df8b2438cf4853ef3095ed3176aef
+```
+
+The binaries are not code-signed, so Windows SmartScreen may warn on first run. Verify the
+checksum before choosing **Run anyway**.
 
 ## What it is
 
-LiveStreamer plays a stream from a URL or a file. It is not a browser and it is not a VLC
-front-end that launches `vlc.exe`: it **embeds libVLC in-process** and renders into a child
-window of its own Qt window, which is what lets the video surface, the controller overlay and
-fullscreen behave like a native media player.
+LiveStreamer opens a stream from a URL or a file and renders it into a child window of its own
+Qt window. libVLC is embedded **in-process**; the application does not launch `vlc.exe`, and it
+is not a web page wrapped in a browser.
 
-The application is designed around a few ideas that the code takes seriously:
-
-- **The transport clock is the only clock.** Playback position, seeking and resume all read
-  from libVLC's own clock rather than from a UI-side timer, so the interface cannot drift out
-  of sync with what is actually playing.
-- **A slow network is not an error.** Opening a stream over a high-latency CDN, a stalled
-  connection mid-playback and a dead URL are three different situations and are handled
-  differently (see [Features](#features)).
-- **Never move the viewer backwards.** A recovery after a transport failure returns to the
-  last position that was *actually* confirmed, not to the position libVLC reports while it is
-  re-initialising an input.
-
-## Architecture
-
-| Package | Responsibility |
-| --- | --- |
-| `app/` | Application object, lifecycle, logging and exception handling, runtime path resolution |
-| `ui/` | Main window, custom widgets, dialogs, themes, generated icons |
-| `ui/widgets/video_surface.py`, `ui/win32_window.py` | Native Windows (HWND) video embedding and window handling |
-| `player/` | Playback engine, libVLC backend, Qt bridge, state machine, watchdog, renderer |
-| `services/` | Stream classification, resume history, subtitles, events, screenshots |
-| `subtitles/` | Subtitle parsing, track selection, RTL/bidi shaping, styling and rendering |
-| `config/` | Settings model (pydantic) and the configuration manager |
-| `database/` | SQLite persistence: playback history and resume positions |
-| `i18n/` | Translation catalogs and locale modules |
-| `installer/` | Inno Setup script and its readme |
-| `tools/` | Build-time helpers (icon/resource generation, bundle audit) |
-| `tests/` | Pytest suite |
-
-The player layer is deliberately independent of the UI: `player/` has no Qt widget code, and
-the UI talks to it through `player/controls.py` and `player/qt_bridge.py`. That is what makes
-the playback logic testable without a screen.
-
-### Native video surface
-
-The video is not painted by Qt. `ui/widgets/video_surface.py` creates a child window and hands
-its handle to libVLC, so decoding and presentation happen on the native surface while Qt keeps
-ownership of the surrounding chrome. Fullscreen resizes that surface together with the window,
-and the controller overlay floats above it.
+That design is what lets the video surface, the floating controller and fullscreen behave like a
+native media player — and it keeps playback logic independent of the UI, so it can be tested
+without a screen.
 
 ## Features
 
 **Playback**
 
-- Direct `http` / `https` links, local files, and drag-and-drop onto the window.
-- Protocol-aware transport: HLS, DASH, RTSP, RTMP, MMS, UDP, plain HTTP and local files.
+- Direct `http` / `https` links, local files and drag-and-drop.
+- Protocol-aware transport: **HLS, DASH, RTSP, RTMP, MMS, UDP**, plain HTTP and local files.
 - Smooth seeking with a drag preview: the timeline shows the target position while you drag,
   and the real seek is issued once, on release.
-- Fullscreen with an auto-hiding controller overlay, plus always-on-top and frameless-window
-  handling on Windows.
-- Audio track selection and playback-rate control.
+- Fullscreen with an auto-hiding controller, always-on-top and a native video surface.
+- Audio-track selection, playback-rate control and volume control.
 
 **Resilience**
 
-- **Transient vs fatal errors are distinguished.** If libVLC reports an error but the clock is
-  still advancing, the error is counted and logged and playback continues untouched.
-- **A stall is nudged, not restarted.** The player re-issues a seek to force the HTTP access
-  module to drop the dead connection and open a fresh byte range — no media reload, no
-  re-buffering — and only escalates if that fails.
-- **Recovery returns to the right place.** After a transport failure the viewer is returned to
-  the last confirmed position, and a resume is re-armed only when the transport actually
-  supports it.
-- **Reload and recover are different operations.** *Reload* restarts the current stream from
-  the beginning (a user action); *recover* returns the viewer to where they were (the
-  watchdog). Conflating them is how a player restarts from `00:00` after a hiccup.
+- **Transient and fatal errors are handled differently.** If libVLC reports an error while the
+  clock is still advancing, playback continues and the event is logged.
+- **A stall is nudged, not restarted.** The player re-issues a seek to force a fresh byte range
+  before escalating to a full recovery.
+- **Recovery returns to the last confirmed position**, not to a position reported while libVLC
+  is reinitialising.
+- **Reload and recover are separate actions.** Reload starts over; recovery returns you to where
+  you were.
+
+**Subtitles**
+
+- Embedded subtitle tracks, switchable at any time.
+- External `.srt`, `.ass`, `.ssa`, `.vtt`, `.sub`, `.smi` and `.txt` files.
+- Automatic sibling discovery — `movie.mkv` offers `movie.fa.srt`, `movie.en.srt`, and so on.
+- Encoding detection and conversion, reported rather than done silently.
+- ASS / SSA styling through libass, plus the application's own text styling.
+- Correct Persian and Arabic rendering with RTL shaping and bidi ordering.
+- Delay adjustment with fine and coarse steps, plus reset. Subtitles survive seeking and render
+  in fullscreen.
 
 **Interface**
 
-- Frameless main window with a custom title area, a URL bar and a status bar.
-- Three themes — dark, midnight and light — with a configurable accent colour.
-- Timeline with the current time above the track, a hover position bubble and a live
-  drag-preview bubble.
-- Toasts for notices, an info panel, an empty state, and a resume prompt card.
-- Eight interface languages, including right-to-left layout for Persian and Arabic.
+- Dark, midnight and light themes with a configurable accent colour.
+- Eight interface languages: **English · فارسی · العربية · Türkçe · Deutsch · Français · Español · Русский**.
+  Persian and Arabic switch the layout to RTL while URLs, timecodes and numbers stay LTR.
+- Resume prompt when you reopen a stream, with **Restart** or **Continue**.
+- Screenshot capture, playback history and a local SQLite database.
 
-**Other**
+<p align="center">
+  <img src="docs/screenshots/settings.png" alt="LiveStreamer settings — playback options for volume, seeking, hardware decoding and behaviour" width="680">
+</p>
 
-- Screenshot capture to a configurable folder.
-- Settings, playback history, resume positions and logs persisted between runs.
+## Install
 
-## Keyboard shortcuts
+1. Download **`LiveStreamer-Setup.exe`**.
+2. Run it. Choose a machine-wide install (default) or a per-user install without elevation.
+3. Optionally create a Desktop shortcut. A Start Menu entry is always created.
+4. Launch **LiveStreamer**.
+
+**Upgrade:** run a newer installer over the existing installation. A running instance is
+detected and closed rather than failing halfway through.
+
+**Uninstall:** use *Apps & features* or the Start Menu entry. Your settings, playback history
+and resume positions are kept by default; the uninstaller asks before removing
+`%APPDATA%\LiveStreamer`.
+
+## Quick start
+
+1. Paste a direct video or stream URL into the address bar and press **Play**.
+2. Or drag a local file onto the window, or use **Open** (`Ctrl+O`).
+3. Move the pointer over the video to reveal the controller; it hides again when idle.
+4. Press `F` for fullscreen, `Space` to pause, and `Esc` to leave fullscreen.
 
 | Key | Action |
 | --- | --- |
 | `Space` | Play / pause |
 | `Left` / `Right` | Seek −10 s / +10 s |
-| `Shift+Left` / `Shift+Right` | Long seek −60 s / +60 s (both steps are configurable) |
+| `Shift+Left` / `Shift+Right` | Long seek −60 s / +60 s |
 | `Up` / `Down` | Volume +5 / −5 |
 | `M` | Mute |
 | `F` | Toggle fullscreen |
-| `Escape` | Leave fullscreen / close overlay |
+| `Esc` | Leave fullscreen / close overlay |
 | `S` | Save a screenshot |
-| `V` | Toggle subtitles on/off |
+| `V` | Toggle subtitles |
 | `G` / `H` | Subtitle delay −0.5 s / +0.5 s |
 | `Ctrl+O` | Open a local file |
 | `Ctrl+L` | Focus the URL bar |
 | `Ctrl+,` | Settings |
 | `Ctrl+Q` | Quit |
 
-## Runtime requirements
+## System requirements
 
-The **installed application has no external runtime requirements.** It ships with its own copy
-of the Python interpreter, the Qt 6 runtime and libVLC 3.x, so the end user needs neither
-Python nor a VLC installation.
+- **Windows 10 (64-bit)** or **Windows 11 (64-bit)**.
+- No Python, no VLC installation and no administrator rights required to run.
+- A GPU/driver combination libVLC can use for video output.
 
-- Windows 10 64-bit or Windows 11 64-bit.
-- No administrator rights to *run* the application. Only the installer needs elevation.
-- A GPU/driver combination that libVLC can use for video output.
+The installer ships its own Python runtime, Qt 6 and a complete libVLC 3.x payload, including
+plugins. Settings, history and logs are written to `%APPDATA%\LiveStreamer`, never beside the
+installed executable.
 
-## Installation
+## Verify your download
 
-1. Download `LiveStreamer-Setup.exe` from the release directory.
-2. Run it. The installer offers a machine-wide install (the default,
-   `C:\Program Files\LiveStreamer\`) or a per-user install without elevation.
-3. Optionally create a Desktop shortcut; a Start Menu entry is always created.
+```powershell
+Get-FileHash .\LiveStreamer-Setup.exe -Algorithm SHA256
+```
 
-Installing a newer version over an older one is treated as an **upgrade**: the installer
-detects a running instance and asks you to close it rather than failing halfway through.
+The result should match the checksum above, or the corresponding line in `SHA256SUMS.txt`.
 
-Uninstalling removes the application and the Start Menu entry. Your settings, playback history
-and resume positions are kept by default — the uninstaller asks first, and only removes
-`%APPDATA%\LiveStreamer` if you explicitly choose to.
+## Architecture
 
-## Running from source
+| Layer | Responsibility |
+| --- | --- |
+| `ui/` | Main window, widgets, dialogs, themes and the native video surface |
+| `player/` | Playback engine, libVLC backend, Qt bridge, state machine and watchdog |
+| `services/` | Stream classification, resume history, subtitles, screenshots |
+| `subtitles/` | Parsing, track selection, RTL/bidi shaping, styling and rendering |
+| `config/`, `database/` | Settings, playback history and resume positions |
+| `i18n/` | Translation catalogs and locale modules |
 
-The project directory *is* the `LiveStreamer` package, so the folder name matters: `main.py`
-puts the folder's **parent** on `sys.path` and then imports `LiveStreamer`. Clone the
-repository into a directory called `LiveStreamer`, or rename it afterwards.
+The player layer contains no Qt widget code. The UI talks to it through a thin controller and a
+Qt bridge. Video is decoded and presented on a native Windows surface while Qt keeps ownership
+of the surrounding window.
 
-```bash
+## Run from source
+
+The project directory **is** the `LiveStreamer` package, so the folder name matters.
+
+```powershell
 git clone https://github.com/SOHAYB-N13/video-live-player.git LiveStreamer
 cd LiveStreamer
-
-# 1. A virtual environment with the runtime dependencies
 python -m venv .venv
 .venv\Scripts\activate
-
-# 2. Runtime dependencies
 pip install -r requirements.txt
 
-# 3. libVLC — install VLC 3.x (64-bit), or point the app at an existing copy
-#    via the VLC_DIR setting / LIVESTREAMER_VLC_DIR environment variable.
-
-# 4. Run it
+# Install VLC 3.x (64-bit), or point the app at an existing copy with
+# the VLC_DIR setting or LIVESTREAMER_VLC_DIR environment variable.
 python main.py
 ```
 
-(If you are already inside the project folder, `python main.py` is enough — `main.py` adds the
-parent directory itself. The `python LiveStreamer\main.py` form works too, from the parent.)
+Runtime dependencies: PySide6, python-vlc and pydantic. Verified against Python 3.12,
+PySide6 6.11.2, python-vlc 3.0.21203 and libVLC 3.0.23.
 
-`requirements.txt` covers the runtime only:
+## Build the Windows application
 
-| Package | Used for |
-| --- | --- |
-| `PySide6>=6.5.0` | Interface, widgets, theming |
-| `python-vlc>=3.0.18` | libVLC bindings |
-| `pydantic>=2.0` | Settings model and validation |
-
-Verified against Python 3.12, PySide6 6.11.2, python-vlc 3.0.21203 and libVLC 3.0.23.
-
-## Building the Windows application
-
-Building the standalone release additionally needs:
-
-| Tool | Used for |
-| --- | --- |
-| PyInstaller | Freezing the application into a one-directory bundle |
-| Inno Setup 6 | Compiling the installer (`ISCC.exe` must be on `PATH`) |
-| VLC 3.x (64-bit) | The source of the bundled libVLC runtime |
+Building the standalone release additionally needs **PyInstaller**, **Inno Setup 6** and
+**VLC 3.x (64-bit)**.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File build_windows.ps1
 ```
 
-The script performs a clean build — it does not build on top of a previous `dist/` — and
-produces everything in `release/`:
+The script writes the installer, a portable ZIP and release notes into `release/`. Extract the
+portable ZIP anywhere and run `LiveStreamer.exe`; create an empty `LiveStreamer.portable` file
+next to the executable to keep settings and history inside that folder.
 
-| Artefact | Description |
-| --- | --- |
-| `release\LiveStreamer-Setup.exe` | The installer |
-| `release\LiveStreamer-Portable.zip` | The same bundle, zipped for portable use |
-| `release\README.txt` | Short notes shipped with the release |
-
-Two configuration files drive the build and are part of the repository:
-
-- **`LiveStreamer.spec`** — the PyInstaller recipe. It collects the Qt plugins, the translation
-  catalogs and the whole libVLC payload (`libvlc.dll`, `libvlccore.dll`, `plugins/`, `lua/`),
-  writes the executable's version resource and icon, and builds a **windowed** binary (no
-  console). It refuses to build if libVLC cannot be located, rather than silently producing an
-  executable that cannot play anything.
-- **`installer/LiveStreamer.iss`** — the Inno Setup script: install location, Start Menu entry,
-  optional Desktop shortcut, upgrade behaviour, and an uninstaller that asks before removing
-  user data.
-
-The version number comes from a single place, `__version__` in `LiveStreamer/__init__.py`, and
-the build script passes it to both PyInstaller and the installer so the application, the
-executable metadata and the installer always agree.
-
-### Portable use
-
-Extract `LiveStreamer-Portable.zip` anywhere and run `LiveStreamer.exe`. To keep settings and
-history inside that folder instead of `%APPDATA%`, create an empty file named
-`LiveStreamer.portable` next to the executable. Portable mode is opt-in; without the marker the
-application uses the normal per-user locations.
-
-## Subtitle support
-
-Subtitles are handled by a dedicated subsystem rather than delegated entirely to libVLC, so
-that track selection, RTL text and styling are consistent.
-
-- **Embedded subtitles** in the container are enumerated and can be switched at any time.
-- **External subtitle files** can be loaded from the subtitle menu. The extensions the
-  application will offer are `.srt`, `.ass`, `.ssa`, `.vtt`, `.sub`, `.smi` and `.txt`.
-- **Sibling files are discovered automatically.** A file named `movie.mkv` will offer
-  `movie.fa.srt` and `movie.en.srt` from the same folder, ranked by your preferred subtitle
-  languages so the right one is offered first.
-- **Text encoding is detected and converted** when a file is not valid UTF-8, and the
-  conversion is reported to you rather than happening silently.
-- **ASS / SSA styling** is supported through libass, and text-based formats can be rendered
-  with the application's own styling.
-- **Right-to-left text** — Persian and Arabic — is shaped and bidi-ordered correctly, which is
-  what makes the text readable rather than reversed.
-- **Delay adjustment** by keyboard (`G` / `H`) or from the subtitle menu, with fine and coarse
-  steps and a reset.
-- **Subtitles survive seeking**, and they render in fullscreen.
-
-## Resume Playback and where data is stored
-
-When you stop watching a stream, the position is recorded and offered back the next time you
-open the same stream — as a resume prompt, so you decide whether to continue or start over.
-Resume is armed only for transports where it can be honoured reliably, and the same confirmed
-position is what recovery uses after a transport failure.
-
-Playback history and resume positions are stored in a local SQLite database; settings are
-stored separately. **None of this lives beside the installed executable**, because that
-directory is not writable by a normal user:
+## Data locations
 
 | Data | Location |
 | --- | --- |
 | Settings, history, resume positions, logs, subtitle cache | `%APPDATA%\LiveStreamer` |
-| Portable mode (opt-in, via the `LiveStreamer.portable` marker) | Beside the executable |
-| Override for development and testing | The `LIVESTREAMER_HOME` environment variable |
+| Portable mode (opt-in) | Beside the executable |
+| Development override | `LIVESTREAMER_HOME` environment variable |
 
-Logs are written to a user-writable directory rather than to a console, since the released
-executable has no console window. Unhandled exceptions are logged with a full traceback and
-surfaced to the user instead of being swallowed.
+## Known limitations
 
-## Supported languages
+- **Unsigned binaries.** There is no code-signing certificate, so SmartScreen may warn on first
+  run. The published checksums let you verify the installer independently.
+- **Windows 10 compatibility is declared, not physically tested.** The installer targets
+  Windows 10 and the bundled binaries support it, but the release was installed, launched and
+  uninstalled end-to-end on Windows 11 only.
+- **Playback depends on the source server.** A high-latency or misbehaving CDN affects how
+  quickly a stream opens; that is a property of the server, not the player.
 
-The interface ships with eight languages, selectable at runtime from the header:
+## License and security
 
-English · فارسی · العربية · Türkçe · Deutsch · Français · Español · Русский
+MIT © 2026 LiveStreamer Project — see [LICENSE](LICENSE).
 
-Persian and Arabic switch the interface to right-to-left, while URLs, timecodes and numeric
-readouts stay left-to-right.
+Report security issues privately rather than in a public issue — see [SECURITY.md](SECURITY.md).
 
-## Tests
+---
 
-The suite is run from inside the project folder, with the folder's **parent** on `PYTHONPATH`
-(for the same reason as above — `tests/` imports `LiveStreamer.*`):
+<div dir="rtl" align="right">
 
-```powershell
-# from inside the LiveStreamer folder
-$env:PYTHONPATH = ".."
-python -m pytest tests/ -q
-```
+## خلاصه فارسی
 
-It covers the database and resume logic, subtitle parsing/loading/styling, RTL handling, the
-i18n catalogs and their use in the UI, theming, and the playback watchdog.
+**LiveStreamer** یک پخش‌کننده دسکتاپ ویندوز برای پخش زنده، لینک مستقیم ویدیو و فایل‌های محلی است.
+libVLC به‌صورت درون‌فرآیندی در برنامه جاسازی شده و رابط کاربری با PySide6 ساخته شده است.
 
-## Repository layout
+- **نصب:** [LiveStreamer-Setup.exe](https://github.com/SOHAYB-N13/video-live-player/releases/latest/download/LiveStreamer-Setup.exe)
+- **انتشار:** [LiveStreamer 1.0.0](https://github.com/SOHAYB-N13/video-live-player/releases/tag/v1.0.0)
+- **امکانات:** زیرنویس داخلی و خارجی با پشتیبانی فارسی و عربی، ادامه پخش، تمام‌صفحه،
+  هشت زبان رابط کاربری و پوسته‌های تاریک، نیمه‌شب و روشن.
+- **نیازمندی:** ویندوز ۱۰ یا ۱۱ (۶۴ بیتی) — بدون نیاز به نصب Python یا VLC.
+- **هشدار:** فایل نصب امضای دیجیتال ندارد؛ پیش از اجرا checksum را بررسی کنید.
 
-```
-LiveStreamer/
-├── main.py                  # entry point
-├── LiveStreamer.spec        # PyInstaller recipe
-├── build_windows.ps1        # full release build (bundle + installer)
-├── build.py                 # quick PyInstaller build, for development
-├── requirements.txt         # runtime dependencies
-├── app/                     # application object, lifecycle, paths
-├── config/                  # settings model and manager
-├── database/                # SQLite models and repositories
-├── i18n/                    # translation catalogs and locales
-├── installer/               # Inno Setup script and release readme
-├── player/                  # libVLC engine, state, watchdog, Qt bridge
-├── resources/               # application icon (logo.ico, logo.svg)
-├── services/                # stream, resume, subtitle, event, screenshot services
-├── subtitles/               # parsing, tracks, RTL, styling, rendering
-├── tests/                   # pytest suite
-├── tools/                   # build-time helpers and bundle audit
-└── ui/                      # main window, widgets, dialogs, themes, icons
-```
-
-## License
-
-MIT — see [LICENSE](LICENSE).
-
-Security issues: please report them privately rather than in a public issue; see
-[SECURITY.md](SECURITY.md).
+</div>
